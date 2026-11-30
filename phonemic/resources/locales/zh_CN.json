@@ -232,6 +232,7 @@
     "set_group_input": "输入区",
     "set_show_clear": "显示「清空草稿」按钮",
     "set_show_quick": "显示快捷按钮行",
+    "set_resend_confirm": "短按重发需确认",
     "set_quick_title": "快捷按钮",
     "set_quick_add": "点一下加到末尾",
     "set_quick_hint": "最多 6 个，顺序即显示顺序",

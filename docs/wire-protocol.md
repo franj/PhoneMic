@@ -387,6 +387,7 @@ s→c  {"type":"sealed", "data":<bin SealedBox(phone_public): {"pin":"3847","non
 {"type":"config", "mobile_max_records":10, "mobile_send_mode":"",
  "mobile_show_clear_btn":true, "mobile_show_quick_bar":false,
  "mobile_quick_actions":[{"keys":"ctrl+a, delete"},{"keys":"ctrl+z"}],
+ "mobile_resend_confirm":true,
  "max_frame_size":16777216}
 ```
 
@@ -428,6 +429,7 @@ PC 端设置变更（设置对话框或手机上行落盘）时，以**单键扁
 | `mobile_show_clear_btn` | bool | — | 输入框左侧「清空草稿」按钮显隐（默认开） |
 | `mobile_show_quick_bar` | bool | — | 输入框下方快捷按钮行显隐（**默认关**，新装用户的界面与旧版一致） |
 | `mobile_quick_actions` | list | ≤ 6 项 | 快捷按钮，顺序即显示顺序 |
+| `mobile_resend_confirm` | bool | — | 短按（点一下）消息气泡重发是否先弹确认框（**默认开**；关掉后短按即发） |
 
 `mobile_quick_actions` 的每一项：
 

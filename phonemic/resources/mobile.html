@@ -1404,6 +1404,7 @@
             { keys: 'enter' },
         ],
         sendMode: 'auto',
+        resendConfirm: true,
     };
     const appConfig = new ConfigManager(DEFAULT_CONFIG);
 
@@ -2484,9 +2485,23 @@
             this.pressTimer = null;
             this.longPressTriggered = false;
             this.currentMsg = null;
+            this.focusSnapshot = null;   // 短按前的焦点/光标快照，重发后原样还回去
             this.init();
         }
         init() {
+            // 消息气泡不是可聚焦元素：点它默认会把焦点从输入框挪到 body ——
+            // 软键盘跟着收起、光标位置也丢。短按重发只是「再发一次」，不该打断正在打的字。
+            // ① mousedown 掐掉默认行为：mouse / WebView 路径直接就不失焦，键盘一直在、光标不动；
+            // ② touch 路径（Chrome Android 常在 touchend 就换了焦点）靠 _restoreInputFocus 补回来。
+            // 滚动不受影响 —— touchstart 没被拦，聊天区照样能拖。
+            this.container.addEventListener('mousedown', (e) => {
+                this._snapshotFocus();   // 先记下焦点/光标，再谈拦不拦
+                if (this.ui.inputBox && document.activeElement === this.ui.inputBox) {
+                    e.preventDefault();
+                }
+            });
+            this.container.addEventListener('touchstart', () => this._snapshotFocus(),
+                                            { passive: true });
             this.container.addEventListener('touchstart', this._onStart.bind(this), { passive: false });
             this.container.addEventListener('touchend', this._onEnd.bind(this));
             this.container.addEventListener('touchmove', this._onCancel.bind(this));
@@ -2506,17 +2521,53 @@
                     if (msg.classList.contains('file-cancel') && msg._fileRef && window._filePanel) {
                         showConfirm(t('confirm_resend_file')).then((ok) => {
                             if (ok) window._filePanel.resend(msg._fileRef);
+                            this._restoreInputFocus();
                         });
+                    } else {
+                        this._restoreInputFocus();
                     }
                     return;
                 }
                 // 图片气泡（photo）：到电脑剪贴板的结果展示，不参与重发
                 if (msg.dataset.kind === 'photo') return;
                 if (!this.wsClient.getConnected()) return;
+                // 设置页可关掉确认（默认开）：关掉后短按一下直接重发，不弹框
+                if (!appConfig.get('resendConfirm')) {
+                    if (navigator.vibrate) navigator.vibrate(15);
+                    this.ui.sendExternalMessage(msg.textContent);
+                    this._restoreInputFocus();
+                    return;
+                }
                 showConfirm(t('confirm_resend')).then((ok) => {
                     if (ok) this.ui.sendExternalMessage(msg.textContent);
+                    // 取消也要还焦点：用户只是点了下消息，没打算离开输入框
+                    this._restoreInputFocus();
                 });
             });
+        }
+        /** 记录「短按前输入框是不是焦点、光标在哪」——重发结束后原样还回去。 */
+        _snapshotFocus() {
+            const el = this.ui.inputBox;
+            const focused = !!el && document.activeElement === el;
+            this.focusSnapshot = focused
+                ? { start: el.selectionStart, end: el.selectionEnd }
+                : null;
+        }
+        /**
+         * 把焦点与光标位置还给输入框（仅当短按前它确实是焦点时才还）。
+         *
+         * 不无条件 focus：用户本来没在打字，点个消息就弹键盘是另一种打扰。
+         * 焦点不在时用 `preventScroll` —— 聊天区刚滚到底，别因为聚焦把页面拽走。
+         */
+        _restoreInputFocus() {
+            const snap = this.focusSnapshot;
+            const el = this.ui.inputBox;
+            this.focusSnapshot = null;
+            if (!snap || !el || document.activeElement === el) return;
+            try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
+            if (typeof snap.start === 'number' && typeof el.setSelectionRange === 'function') {
+                try { el.setSelectionRange(snap.start, snap.end); } catch (err) { /* 不支持的输入类型，忽略 */ }
+            }
         }
         _onStart(e) {
             const msg = e.target.closest('.message');
@@ -5325,6 +5376,7 @@
      *   按钮池增删   → mobile_quick_actions   ([{keys, label?}], 顺序即显示顺序)
      *   发送方式     → mobile_send_mode       ("auto" | "manual")
      *   记录上限     → mobile_max_records     (5–50)
+     *   重发确认     → mobile_resend_confirm  (bool, 默认 true)
      */
     class SettingsPanel {
         static get STYLES() {
@@ -5540,7 +5592,7 @@
 
             // appConfig 是唯一渲染输入：本地手势改它、PC 下发也改它，这里只管跟着重绘
             const self = this;
-            ['showClearBtn', 'showQuickBar', 'quickActions', 'sendMode', 'maxHistory']
+            ['showClearBtn', 'showQuickBar', 'quickActions', 'sendMode', 'maxHistory', 'resendConfirm']
                 .forEach(function (key) { appConfig.on(key, function () { self._syncFromConfig(); }); });
             this._syncFromConfig();
         }
@@ -5561,6 +5613,8 @@
                         '<input type="checkbox" class="st-switch" data-key="mobile_show_clear_btn"></label>' +
                     '<label class="st-row"><span>' + escapeHtml(t('set_show_quick')) + '</span>' +
                         '<input type="checkbox" class="st-switch" data-key="mobile_show_quick_bar"></label>' +
+                    '<label class="st-row"><span>' + escapeHtml(t('set_resend_confirm')) + '</span>' +
+                        '<input type="checkbox" class="st-switch" data-key="mobile_resend_confirm"></label>' +
                 '</div>' +
                 '<div class="st-group">' +
                     '<div class="st-title"><span>' + escapeHtml(t('set_quick_title')) + '</span>' +
@@ -5588,12 +5642,16 @@
         _bindEvents() {
             const self = this;
 
-            // 两个开关：手势即写，本地先生效
+            // 三个开关：手势即写，本地先生效（config 键 → appConfig 键）
+            const SWITCH_MAP = {
+                mobile_show_clear_btn: 'showClearBtn',
+                mobile_show_quick_bar: 'showQuickBar',
+                mobile_resend_confirm: 'resendConfirm'
+            };
             this.root.querySelectorAll('.st-switch').forEach(function (el) {
                 el.addEventListener('change', function () {
                     const key = el.dataset.key;
-                    const appKey = key === 'mobile_show_clear_btn' ? 'showClearBtn' : 'showQuickBar';
-                    appConfig.set(appKey, el.checked);
+                    appConfig.set(SWITCH_MAP[key], el.checked);
                     self._send(key, el.checked);
                 });
             });
@@ -5692,6 +5750,7 @@
 
             q('.st-switch[data-key="mobile_show_clear_btn"]').checked = !!appConfig.get('showClearBtn');
             q('.st-switch[data-key="mobile_show_quick_bar"]').checked = !!appConfig.get('showQuickBar');
+            q('.st-switch[data-key="mobile_resend_confirm"]').checked = !!appConfig.get('resendConfirm');
 
             const list = appConfig.get('quickActions') || [];
             q('[data-count]').textContent = list.length + '/' + QUICK_ACTION_MAX;
@@ -5855,6 +5914,10 @@
             }
             if (Array.isArray(data.mobile_quick_actions)) {
                 appConfig.set('quickActions', data.mobile_quick_actions);
+            }
+            // 短按重发是否弹确认（默认需要确认）
+            if (data.mobile_resend_confirm !== undefined) {
+                appConfig.set('resendConfirm', !!data.mobile_resend_confirm);
             }
             // 发送方式：PC 端「手机端设置」下发。空值=默认，不干预手机端当前选择
             if (data.mobile_send_mode !== undefined && data.mobile_send_mode !== '') {

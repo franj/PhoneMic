@@ -233,6 +233,7 @@ The last tab of the control panel is **Settings**. Changes take effect at once a
 
 - **Show "clear draft" button:** turn it off to hide the button left of the input box. On by default.
 - **Show quick button row:** adds a row of buttons below the input box, so you need not reach for the PC keyboard after speaking. **Off by default**; turn it on when you want it.
+- **Ask before resending on tap:** tapping an old message asks "Resend this message?" first. **On by default**; turn it off to resend immediately on a single tap. Either way your typing is not interrupted — caret and keyboard stay where they were.
 - **Quick buttons:** tap to add from the built-in list, up to 6. Each one can be renamed, moved up or down, or removed with ×. Ships with clear, undo, newline and enter.
 - **Send mode:** auto / manual — the same switch as the ⚡ inside the input box.
 - **Chat history limit:** how many messages the phone keeps, 5–50.

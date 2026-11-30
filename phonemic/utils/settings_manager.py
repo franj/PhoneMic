@@ -27,6 +27,7 @@ MOBILE_UPLINK_KEYS = (
     "mobile_show_clear_btn",
     "mobile_show_quick_bar",
     "mobile_quick_actions",
+    "mobile_resend_confirm",
 )
 
 
@@ -81,7 +82,7 @@ def normalize_uplink_config(key: str, value: Any) -> Optional[Any]:
     if key == "mobile_send_mode":
         # "" 只作为「从未配置过」的初始态保留，手机端写回必须落到具体模式
         return value if value in ("auto", "manual") else None
-    if key in ("mobile_show_clear_btn", "mobile_show_quick_bar"):
+    if key in ("mobile_show_clear_btn", "mobile_show_quick_bar", "mobile_resend_confirm"):
         return value if isinstance(value, bool) else None
     if key == "mobile_quick_actions":
         return normalize_quick_actions(value)
@@ -130,6 +131,7 @@ class SettingsManager(QObject):
             # ---- 手机端界面偏好：由手机端设置页写入，PC 不提供控件（见 api.py config 上行分支）----
             "mobile_show_clear_btn": True,        # 输入框左侧的「清空草稿」（垃圾桶）按钮是否显示
             "mobile_show_quick_bar": False,       # 输入框下方的快捷按钮行是否显示（默认关闭，保持与旧版界面一致）
+            "mobile_resend_confirm": True,        # 短按消息重发是否需要确认（默认需要，防误触）
             "mobile_quick_actions": [             # 快捷按钮行内容，顺序即显示顺序，最多 6 个
                 {"keys": "ctrl+a, delete"},       # 不写 label = 用内置默认名（清空）
                 {"keys": "ctrl+z"},               # 撤销
@@ -187,7 +189,8 @@ class SettingsManager(QObject):
                     loaded["mobile_send_mode"] = default["mobile_send_mode"]
                 # 校验手机端界面偏好：布尔键必须是真布尔，按钮列表必须过规范化
                 # （手机端可写回这几个键，脏值落盘后会长期影响每一台连上来的设备）
-                for bool_key in ("mobile_show_clear_btn", "mobile_show_quick_bar"):
+                for bool_key in ("mobile_show_clear_btn", "mobile_show_quick_bar",
+                                 "mobile_resend_confirm"):
                     if not isinstance(loaded.get(bool_key), bool):
                         loaded[bool_key] = default[bool_key]
                 quick = normalize_quick_actions(loaded.get("mobile_quick_actions"))

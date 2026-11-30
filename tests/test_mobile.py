@@ -711,6 +711,22 @@ class TestSettingsPanel:
         assert _last_config(mobile_page, "mobile_max_records")["value"] == 20
         assert mobile_page.evaluate("() => window.chatManagerInstance.maxHistory") == 20
 
+    def test_toggle_resend_confirm_sends(self, mobile_page):
+        """短按重发确认：默认开，关掉后上行一帧落到 PC（换设备也跟着走）。"""
+        _open_settings(mobile_page)
+        assert mobile_page.evaluate("() => appConfig.get('resendConfirm')") is True
+
+        mobile_page.click('.st-switch[data-key="mobile_resend_confirm"]')
+
+        assert _last_config(mobile_page, "mobile_resend_confirm")["value"] is False
+        # PC 下发回真实值 → 开关跟着回弹（以 PC 为准的自愈路径）
+        mobile_page.evaluate(
+            "() => window.__mockWS.triggerMessage({type: 'config', mobile_resend_confirm: true})"
+        )
+        assert mobile_page.locator(
+            '.st-switch[data-key="mobile_resend_confirm"]'
+        ).is_checked()
+
 
 class TestDisconnect:
     """非选择器路径的断连（首连失败、前台掉线）的界面表现：立刻显示 + 输入禁用。
@@ -789,6 +805,78 @@ class TestChatList:
         msgs = [m for m in sent_messages(mobile_page) if m["type"] == "send"]
         assert len(msgs) == 2
         assert msgs[1]["text"] == "resend me"
+
+    def test_click_message_resends_directly_when_confirm_off(self, mobile_page):
+        """设置页关掉「短按重发需确认」后：点一下就直接发，不弹框。
+
+        关掉确认是用户自己选的省钱路径，因此这里还要盯住「没有浮层残留」——
+        发出去却留下一个看不见的遮罩，后续所有点击都会被吃掉。
+        """
+        page = mobile_page
+        page.evaluate("() => appConfig.set('resendConfirm', false)")
+        page.locator("#mode-toggle").click()
+        page.locator("#input-box").fill("no confirm")
+        page.locator("#btn-send").click()
+
+        page.locator(".message").first.click()
+
+        assert page.evaluate("document.querySelectorAll('#dialog-host.visible').length") == 0
+        msgs = [m for m in sent_messages(page) if m["type"] == "send"]
+        assert len(msgs) == 2
+        assert msgs[1]["text"] == "no confirm"
+
+    def test_resend_keeps_focus_and_caret(self, mobile_page):
+        """短按重发不许把输入框的焦点/光标抢走：键盘还在、光标留在原处。
+
+        这是「重发打断输入」的根因——消息气泡不可聚焦，点它的默认行为是把焦点
+        挪到 body，软键盘跟着收起。所以这里断言两点：焦点仍在输入框，且光标位置
+        （不只是「还在输入框里」，而是真的没跳到末尾）。
+        """
+        page = mobile_page
+        page.evaluate("() => appConfig.set('resendConfirm', false)")
+        page.locator("#mode-toggle").click()
+        page.locator("#input-box").fill("first")
+        page.locator("#btn-send").click()
+
+        # 打了一半的字 + 光标停在中间
+        page.locator("#input-box").fill("draft text")
+        page.evaluate(
+            "() => { const el = document.getElementById('input-box');"
+            " el.focus(); el.setSelectionRange(5, 5); }"
+        )
+        assert page.evaluate("() => document.activeElement.id") == "input-box"
+
+        page.locator(".message").first.click()
+
+        assert page.evaluate("() => document.activeElement.id") == "input-box"
+        caret = page.evaluate(
+            "() => { const el = document.getElementById('input-box');"
+            " return [el.selectionStart, el.selectionEnd, el.value]; }"
+        )
+        assert caret == [5, 5, "draft text"]
+        # 重发确实发生了
+        msgs = [m for m in sent_messages(page) if m["type"] == "send"]
+        assert len(msgs) == 2
+
+    def test_confirm_ok_returns_focus_to_input(self, mobile_page):
+        """确认框点「确定」后焦点回到输入框：弹框本来就抢焦点，重发完要还回去。"""
+        page = mobile_page
+        page.locator("#mode-toggle").click()
+        page.locator("#input-box").fill("keep focus")
+        page.locator("#btn-send").click()
+
+        page.locator("#input-box").fill("typing")
+        page.evaluate("() => { const el = document.getElementById('input-box');"
+                             " el.focus(); el.setSelectionRange(3, 3); }")
+        page.locator(".message").first.click()
+        page.locator("#dialog-host .dialog-btn.primary").click()
+
+        assert page.evaluate("() => document.activeElement.id") == "input-box"
+        caret = page.evaluate(
+            "() => { const el = document.getElementById('input-box');"
+            " return [el.selectionStart, el.value]; }"
+        )
+        assert caret == [3, "typing"]
 
     def test_click_message_cancel_does_not_resend(self, mobile_page):
         """点「取消」不发，并且浮层自己收掉（不留半开的空框）。"""
