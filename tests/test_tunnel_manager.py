@@ -4,6 +4,9 @@ TunnelManager 单元测试。
 
 from unittest.mock import patch, MagicMock, call
 
+import threading
+import time
+
 import pytest
 
 from phonemic.tunnel.manager import TunnelManager
@@ -13,7 +16,12 @@ from phonemic.tunnel.cloudflare import CloudflareTunnel
 
 @pytest.fixture
 def manager():
-    return TunnelManager(port=12000, bridge=MagicMock(), lan_ip="192.168.1.100")
+    # 默认关掉重试（retry_delays=()）：多数用例关心的是「失败之后回退做对了没」，
+    # 重试路径由 TestRetryAndFallback 单独覆盖。
+    return TunnelManager(
+        port=12000, bridge=MagicMock(), lan_ip="192.168.1.100",
+        retry_delays=(), rate_limit_delays=(),
+    )
 
 
 @pytest.fixture
@@ -86,7 +94,7 @@ class TestCallbacks:
         manager._mode = TunnelMode.CLOUDFLARE
         manager._keepalive = MagicMock()
 
-        manager._on_tunnel_url("https://test.trycloudflare.com")
+        manager._on_tunnel_url(manager._attempt, "https://test.trycloudflare.com")
 
         on_url.assert_called_once_with("https://test.trycloudflare.com")
         assert manager._url_obtained is True
@@ -100,7 +108,7 @@ class TestCallbacks:
         on_error = MagicMock()
         manager.set_callbacks(on_error=on_error)
 
-        manager._on_tunnel_error("some error")
+        manager._on_tunnel_error(manager._attempt, "some error")
 
         on_error.assert_called_once_with("some error")
 
@@ -118,15 +126,29 @@ class TestCallbacks:
 
 
 class TestAutoFallback:
+    def _fake_tunnel(self, manager, **attrs):
+        """装上可控的假隧道（失败原因 / 是否限流 / 尾部输出都要能断言）。"""
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        tunnel.failure_detail.return_value = "ERR failed to request quick Tunnel"
+        tunnel.failure_tail.return_value = (
+            "14:45:37 INF Requesting new quick Tunnel on trycloudflare.com...\n"
+            "14:45:39 ERR failed to request quick Tunnel: 429"
+        )
+        tunnel.is_rate_limited.return_value = False
+        for key, value in attrs.items():
+            setattr(tunnel, key, value)
+        manager._tunnel = tunnel
+        return tunnel
+
     @patch("phonemic.tunnel.manager.restart_server")
     def test_stopped_before_url_triggers_fallback(self, mock_restart, manager):
         on_error = MagicMock()
         manager.set_callbacks(on_error=on_error)
         manager._mode = TunnelMode.CLOUDFLARE
-        manager._url_obtained = False
-        manager._tunnel = MagicMock()
+        self._fake_tunnel(manager)
 
-        manager._on_tunnel_stopped()
+        manager._on_tunnel_stopped(manager._attempt, manager._attempt_cancel)
 
         assert manager.mode == TunnelMode.LAN
         mock_restart.assert_called_with("192.168.1.100", 12000, manager._bridge)
@@ -138,12 +160,283 @@ class TestAutoFallback:
         manager.set_callbacks(on_error=on_error)
         manager._mode = TunnelMode.CLOUDFLARE
         manager._url_obtained = True
-        manager._tunnel = MagicMock()
+        self._fake_tunnel(manager)
 
-        manager._on_tunnel_stopped()
+        manager._on_tunnel_stopped(manager._attempt, manager._attempt_cancel)
 
         assert manager.mode == TunnelMode.CLOUDFLARE
         on_error.assert_called_once()
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_stale_stop_event_is_ignored(self, mock_restart, manager):
+        """已经作废的代次回来报「进程没了」，不该把当前模式拽走。"""
+        manager._mode = TunnelMode.CLOUDFLARE
+        on_error = MagicMock()
+        manager.set_callbacks(on_error=on_error)
+        self._fake_tunnel(manager)
+
+        manager._on_tunnel_stopped(manager._attempt + 7, threading.Event())
+
+        assert manager.mode == TunnelMode.CLOUDFLARE
+        mock_restart.assert_not_called()
+        on_error.assert_not_called()
+
+
+class TestFallbackIsUnbreakable:
+    """回归：失败回退必须走完，不能停在半路。
+
+    现场：监控线程就地回调 → 回退调 ``tunnel.stop()`` → ``join(current_thread)``
+    抛 RuntimeError ⇒ 同一函数里后面的 restart_server / mode_changed 全被跳过。
+    症状是服务端留在 127.0.0.1（手机连不上）、界面永远「切换中…」。
+    """
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_tunnel_stop_error_does_not_abort_fallback(self, mock_restart, manager):
+        on_error = MagicMock()
+        on_mode = MagicMock()
+        manager.set_callbacks(on_error=on_error, on_mode_changed=on_mode)
+        manager._mode = TunnelMode.CLOUDFLARE
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        tunnel.failure_detail.return_value = "boom"
+        tunnel.is_rate_limited.return_value = False
+        tunnel.stop.side_effect = RuntimeError("cannot join current thread")
+        manager._tunnel = tunnel
+
+        manager._on_tunnel_stopped(manager._attempt, manager._attempt_cancel)  # 不抛
+
+        # 三件事一件都不能少：模式切回、服务端搬回局域网、界面解除「切换中」
+        assert manager.mode == TunnelMode.LAN
+        mock_restart.assert_called_once_with("192.168.1.100", 12000, manager._bridge)
+        on_mode.assert_called_once_with(TunnelMode.LAN)
+        on_error.assert_called_once()
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_lan_restart_error_does_not_abort_fallback(self, mock_restart, manager):
+        """审查发现 1：重启服务端抛错（端口没释放 ⇒ bind 失败）同样不许切断回退。
+
+        改前只有 ``tunnel.stop()`` 被兜住，restart_server 的异常会冲出
+        ``_switch_to_lan`` ⇒ mode_changed 不发（界面卡在「切换中…」、菜单禁用）、
+        on_error 也不报（用户不知道为什么）。症状与最初那个 bug 一模一样，只是
+        触发点低了一层。
+        """
+        from phonemic.utils.i18n import I18n
+
+        mock_restart.side_effect = OSError("[WinError 10048] 通常每个套接字地址只允许使用一次")
+        on_error = MagicMock()
+        on_mode = MagicMock()
+        manager.set_callbacks(on_error=on_error, on_mode_changed=on_mode)
+        manager._mode = TunnelMode.CLOUDFLARE
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        tunnel.failure_detail.return_value = "ERR boom"
+        tunnel.failure_tail.return_value = "14:45:39 ERR boom"
+        tunnel.is_rate_limited.return_value = False
+        manager._tunnel = tunnel
+
+        manager._on_tunnel_stopped(manager._attempt, manager._attempt_cancel)  # 不抛
+
+        assert manager.mode == TunnelMode.LAN
+        on_mode.assert_called_once_with(TunnelMode.LAN)   # 界面必须被解锁
+        on_error.assert_called_once()                     # 且必须告诉用户
+        msg = on_error.call_args[0][0]
+        assert I18n.instance().tr("tunnel.lan_restart_failed", port=12000) in msg
+
+
+class TestFailureMessage:
+    """弹窗正文 = 一句结论 + cloudflared 的最后几行原样输出。
+
+    改前只有一行 ``failure_detail()``：知道「失败了」，不知道失败在哪一步
+    （申请域名就被拒 / 连上了才握手失败 / 输出里带 429 状态码）。
+    """
+
+    def _tunnel(self, manager, tail, head_obtained=False):
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        tunnel.is_rate_limited.return_value = False
+        tunnel.failure_detail.return_value = "ERR boom"
+        tunnel.failure_tail.return_value = tail
+        manager._tunnel = tunnel
+        manager._mode = TunnelMode.CLOUDFLARE
+        manager._url_obtained = head_obtained
+        return tunnel
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    @pytest.mark.parametrize(
+        "head_obtained, head_key",
+        [
+            pytest.param(False, "tunnel.start_failed", id="start-failed"),
+            pytest.param(True, "tunnel.crashed", id="crashed-mid-run"),
+        ],
+    )
+    def test_tail_lines_reach_the_popup(
+        self, mock_restart, manager, head_obtained, head_key
+    ):
+        """两条失败分支（起不来 / 跑到一半死）都要把尾部输出带进弹窗。
+
+        形状固定：第一行是结论，第二行必须空（否则结论会和 ``14:45:37 INF``
+        黏成一行），其后是 cloudflared 原样输出。
+        """
+        from phonemic.utils.i18n import I18n
+
+        tail = (
+            "14:45:37 INF Requesting new quick Tunnel on trycloudflare.com...\n"
+            "14:45:39 ERR failed to request quick Tunnel: 429 Too Many Requests"
+        )
+        self._tunnel(manager, tail, head_obtained)
+        on_error = MagicMock()
+        manager.set_callbacks(on_error=on_error)
+
+        manager._on_tunnel_stopped(manager._attempt, manager._attempt_cancel)
+
+        lines = on_error.call_args[0][0].splitlines()
+        assert lines[0] == I18n.instance().tr(head_key)
+        assert lines[1] == ""
+        assert lines[2:] == tail.splitlines()
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_empty_output_says_so(self, mock_restart, manager):
+        """一个空白弹窗会让人以为界面坏了，必须明说「没有任何输出」。"""
+        from phonemic.utils.i18n import I18n
+
+        self._tunnel(manager, "")
+        on_error = MagicMock()
+        manager.set_callbacks(on_error=on_error)
+
+        manager._on_tunnel_stopped(manager._attempt, manager._attempt_cancel)
+
+        text = on_error.call_args[0][0]
+        assert I18n.instance().tr("tunnel.no_output") in text
+
+
+class TestLaunchIsSerialisedWithSwitch:
+    """审查发现 2：``start()`` 与模式切换之间那段空档不许留下没人管的进程。
+
+    空档里用户切回局域网，``_switch_to_lan`` 早已 ``stop()`` 完毕；等 ``start()``
+    真正把进程拉起来，它的回调全被代次挡掉——进程没人回收，白占一个 quick tunnel
+    配额（下一次切换更容易撞 429），退出程序也不会关掉它。
+    """
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_launch_invalidated_mid_start_stops_orphan(self, mock_restart, manager):
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        manager._tunnel = tunnel
+        with manager._lock:
+            manager._mode = TunnelMode.CLOUDFLARE
+            attempt, cancel = manager._begin_attempt()
+
+        # 模拟退出流程 ``stop()`` 插进这段空档：它只取 _lock，不取 _op_lock，
+        # 所以锁挡不住，只能靠 start() 之后的复核兜住。
+        def start_side_effect(port):
+            with manager._lock:
+                manager._invalidate_attempt()
+
+        tunnel.start.side_effect = start_side_effect
+
+        manager._launch_tunnel(attempt, cancel)
+
+        tunnel.stop.assert_called_once()
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_normal_launch_keeps_process(self, mock_restart, manager):
+        """没撞上作废就别乱杀——否则正常启动也会被收掉。"""
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        manager._tunnel = tunnel
+        with manager._lock:
+            manager._mode = TunnelMode.CLOUDFLARE
+            attempt, cancel = manager._begin_attempt()
+
+        manager._launch_tunnel(attempt, cancel)
+
+        tunnel.start.assert_called_once_with(12000)
+        tunnel.stop.assert_not_called()
+
+
+class TestRetryAndFallback:
+    """启动失败先重试，次数用尽或撞上限流才回退。"""
+
+    def _mgr(self, retry_delays, rate_limit_delays=()):
+        return TunnelManager(
+            port=12000, bridge=MagicMock(), lan_ip="192.168.1.100",
+            retry_delays=retry_delays, rate_limit_delays=rate_limit_delays,
+        )
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    @pytest.mark.parametrize(
+        "retry_delays, rate_limit_delays, rate_limited, detail",
+        [
+            pytest.param(
+                (0.01,), (), False, "ERR dial tcp: i/o timeout", id="plain-failure"
+            ),
+            pytest.param(
+                (), (0.01,), True,
+                "ERR Error unmarshaling QuickTunnel response: error code: 1015",
+                id="rate-limited",
+            ),
+        ],
+    )
+    def test_retry_pacing_then_fallback(
+        self, mock_restart, retry_delays, rate_limit_delays, rate_limited, detail
+    ):
+        """失败先按各自节奏重试一次，仍失败才回退到局域网。
+
+        两行参数是两种「失败」的节奏：普通失败走 ``retry_delays``；被 Cloudflare
+        限流（1015）走 ``rate_limit_delays``。后者那行刻意把通用重试清空——现场
+        日志（2026-12-14）显示首发撞 429、隔几秒手动再切就通，说明按普通失败
+        直接放弃是过度保守，限流需要自己那套间隔。
+        """
+        manager = self._mgr(retry_delays=retry_delays, rate_limit_delays=rate_limit_delays)
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        tunnel.failure_detail.return_value = detail
+        tunnel.is_rate_limited.return_value = rate_limited
+        manager._tunnel = tunnel
+        on_error = MagicMock()
+        manager.set_callbacks(on_error=on_error)
+
+        with manager._lock:
+            manager._mode = TunnelMode.CLOUDFLARE
+            attempt, cancel = manager._begin_attempt()
+        manager._launch_tunnel(attempt, cancel)
+        assert tunnel.start.call_count == 1
+
+        # 第一次失败 → 排重试（不立刻回退）
+        manager._on_tunnel_stopped(attempt, cancel)
+        assert manager.mode == TunnelMode.CLOUDFLARE
+        deadline = time.monotonic() + 2.0
+        while tunnel.start.call_count < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert tunnel.start.call_count == 2
+
+        # 重试也失败 → 用尽 → 回退
+        manager._on_tunnel_stopped(attempt, cancel)
+        assert manager.mode == TunnelMode.LAN
+        mock_restart.assert_called_with("192.168.1.100", 12000, manager._bridge)
+        on_error.assert_called_once()
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_switch_to_lan_cancels_pending_retry(self, mock_restart):
+        """用户切走时，等着重试的线程必须立刻放弃，不能偷偷再把隧道拉起来。"""
+        manager = self._mgr((0.05,))
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        tunnel.failure_detail.return_value = "ERR boom"
+        tunnel.is_rate_limited.return_value = False
+        manager._tunnel = tunnel
+
+        with manager._lock:
+            manager._mode = TunnelMode.CLOUDFLARE
+            attempt, cancel = manager._begin_attempt()
+        manager._launch_tunnel(attempt, cancel)
+        manager._on_tunnel_stopped(attempt, cancel)   # 排了一次重试
+
+        manager._switch_to_lan()
+
+        time.sleep(0.2)      # 超过重试延迟，确认它没醒过来干活
+        assert tunnel.start.call_count == 1
+
 
 
 class TestKeepaliveWiring:
@@ -177,7 +470,7 @@ class TestKeepaliveWiring:
         manager._tunnel = MagicMock()
         manager._keepalive = MagicMock()
 
-        manager._on_tunnel_stopped()
+        manager._on_tunnel_stopped(manager._attempt, manager._attempt_cancel)
 
         manager._keepalive.stop.assert_called_once()
 

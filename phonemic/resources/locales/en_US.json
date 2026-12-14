@@ -55,6 +55,9 @@
     "auth_failed": "Authentication failed",
     "auth_expected": "Expected auth message",
     "start_failed": "cloudflared failed to start, fell back to LAN mode",
+    "rate_limited": "Cloudflare is rate-limiting new tunnels (too many created recently). Fell back to LAN mode, please try again in about ten seconds.",
+    "lan_restart_failed": "Failed to restart the LAN server (port {port} may still be in use). Use \"Restart Service\" or reopen PhoneMic.",
+    "no_output": "no output",
     "crashed": "cloudflared process exited unexpectedly",
     "binary_not_found": "cloudflared not found, fell back to LAN mode"
   },

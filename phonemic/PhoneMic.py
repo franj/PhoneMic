@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 import urllib.request
 import urllib.error
-from PySide6.QtCore import QObject, Signal, QTimer
+from PySide6.QtCore import QObject, Signal, QTimer, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -372,7 +372,15 @@ def main():
             dashboard.update_tunnel_url(payload)
             dashboard.on_switch_completed()
         elif event_type == "tunnel_error":
-            QMessageBox.warning(dashboard, i18n.tr("tunnel.error_title"), str(payload))
+            # 正文是「一句结论 + cloudflared 最后几行原样输出」，必须按纯文本显示：
+            # QMessageBox 会嗅探富文本，而隧道失败恰恰可能把网关返回的 HTML 错误页
+            # 原样打出来（公司网 / 酒店网常见），那样整段会变成一堆错乱的标签。
+            box = QMessageBox(dashboard)
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setWindowTitle(i18n.tr("tunnel.error_title"))
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setText(str(payload))
+            box.exec()
             dashboard.on_switch_completed()
         elif event_type == "tunnel_reachability":
             # 保活探测结果：公网入口失效 / 恢复。只更新主界面状态栏，不弹托盘通知。

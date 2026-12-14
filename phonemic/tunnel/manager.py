@@ -5,7 +5,7 @@
 
 import logging
 import threading
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence, Tuple
 
 from phonemic.server.api import get_secret_path, restart_server
 from phonemic.tunnel.cloudflare import CloudflareTunnel
@@ -14,14 +14,45 @@ from phonemic.tunnel.mode import TunnelMode
 
 logger = logging.getLogger(__name__)
 
+#: cloudflared 没拿到域名就退出后的重试间隔（秒）。元组长度即重试次数，
+#: 首次启动不计。快隧道偶发的失败（QUIC 被拦、边缘抖动、域名下发超时）重试
+#: 一两次就能过；间隔逐次拉长，给对端留收敛时间。
+DEFAULT_RETRY_DELAYS: Tuple[float, ...] = (3.0, 8.0)
+
+#: 被 Cloudflare 限流（429 / error code 1015）时的重试间隔。
+#:
+#: 与普通失败分开定，因为节奏完全不同：1015 的窗口实测是**秒级**——同一次会话
+#: 里首发撞限流、隔几秒手动再切就通了（现场日志时间戳相差 ~5s）。所以「等一会
+#: 儿再试」是对的，只是别用普通失败的 3s/8s 那套节奏，也不必像早先那样直接
+#: 放弃让用户自己点。一次、5 秒，最坏代价是「切换中…」多停 5 秒。
+DEFAULT_RATE_LIMIT_DELAYS: Tuple[float, ...] = (5.0,)
+
 
 class TunnelManager:
     """
     隧道模式编排器。
     管理模式切换、隧道启停、服务端重启和自动回退。
+
+    线程模型（改动前这里是两个竞态 + 一次死锁的来源，写清楚以免回退）：
+
+    - ``_lock``：**只保护状态字段**（模式、代次、是否拿到过域名）。持锁期间不
+      调用任何会阻塞或会回调的东西，尤其不调 ``tunnel.stop()``——它要 join
+      监控线程，而监控线程会进来读状态。
+    - ``_op_lock``：串行化整轮模式切换（重启服务端 + 起停隧道）。可能阻塞很久，
+      但监控线程**从不**取它，所以 join 时不会互锁。
+    - 代次 ``_attempt``：每次切换/重启自增。隧道回调一律带着自己出发时的代次
+      回来，代次不匹配即丢弃——否则「用户已经切回局域网了，上一条隧道的迟到
+      回调又把他拽去回退」这类幽灵动作会互相打架。
     """
 
-    def __init__(self, port: int, bridge, lan_ip: str = "127.0.0.1"):
+    def __init__(
+        self,
+        port: int,
+        bridge,
+        lan_ip: str = "127.0.0.1",
+        retry_delays: Sequence[float] = DEFAULT_RETRY_DELAYS,
+        rate_limit_delays: Sequence[float] = DEFAULT_RATE_LIMIT_DELAYS,
+    ):
         self._port = port
         self._bridge = bridge
         self._lan_ip = lan_ip
@@ -33,6 +64,14 @@ class TunnelManager:
         self._on_mode_changed: Optional[Callable[[TunnelMode], None]] = None
         self._on_reachability: Optional[Callable[[bool], None]] = None
         self._url_obtained = False
+
+        self._lock = threading.RLock()
+        self._op_lock = threading.RLock()
+        self._attempt = 0
+        self._launch_count = 0
+        self._attempt_cancel = threading.Event()
+        self._retry_delays = tuple(retry_delays)
+        self._rate_limit_delays = tuple(rate_limit_delays)
 
     @property
     def mode(self) -> TunnelMode:
@@ -98,72 +137,303 @@ class TunnelManager:
 
     def _restart_current(self) -> None:
         """按当前模式重启一次服务（在后台线程中执行）。"""
-        # 先把旧隧道和保活收干净：CloudflareTunnel.start() 见到进程还活着会直接
-        # 返回（"Tunnel already running"），不先 stop 就拿不到新域名。
-        self._keepalive.stop()
-        self._tunnel.stop()
-        if self._mode == TunnelMode.CLOUDFLARE:
-            self._switch_to_cloudflare()
-        else:
-            restart_server(self._lan_ip, self._port, self._bridge)
-            # 借 mode_changed 通道发布「身份已更新」：上层据此重建 SecureChannel
-            # （新 secret 路径 + 新密钥对 → 新二维码）并恢复菜单可用状态。
-            # CF 分支不重复发——_switch_to_cloudflare 内部已经发过一次，
-            # 两条路走同一个出口，避免各写一份重建逻辑。
-            if self._on_mode_changed:
-                self._on_mode_changed(self._mode)
+        with self._op_lock:
+            # 先把旧隧道和保活收干净：CloudflareTunnel.start() 见到进程还活着会直接
+            # 返回（"Tunnel already running"），不先 stop 就拿不到新域名。
+            self._keepalive.stop()
+            self._tunnel.stop()
+            if self._mode == TunnelMode.CLOUDFLARE:
+                self._switch_to_cloudflare()
+            else:
+                with self._lock:
+                    self._invalidate_attempt()
+                restart_server(self._lan_ip, self._port, self._bridge)
+                # 借 mode_changed 通道发布「身份已更新」：上层据此重建 SecureChannel
+                # （新 secret 路径 + 新密钥对 → 新二维码）并恢复菜单可用状态。
+                # CF 分支不重复发——_switch_to_cloudflare 内部已经发过一次，
+                # 两条路走同一个出口，避免各写一份重建逻辑。
+                if self._on_mode_changed:
+                    self._on_mode_changed(self._mode)
+
+    # ---- Cloudflare 模式 ----
 
     def _switch_to_cloudflare(self) -> bool:
         """切换到 Cloudflare 模式。"""
-        if not self._tunnel.is_available():
-            from phonemic.utils.i18n import I18n
-            msg = I18n.instance().tr("tunnel.binary_not_found")
-            logger.error(msg)
-            if self._on_error:
-                self._on_error(msg)
-            self._fallback_to_lan()
-            return False
+        with self._op_lock:
+            if not self._tunnel.is_available():
+                from phonemic.utils.i18n import I18n
+                msg = I18n.instance().tr("tunnel.binary_not_found")
+                logger.error(msg)
+                self._fallback_to_lan(msg)
+                return False
 
-        restart_server("127.0.0.1", self._port, self._bridge)
+            with self._lock:
+                self._mode = TunnelMode.CLOUDFLARE
+                attempt, cancel = self._begin_attempt()
+
+            restart_server("127.0.0.1", self._port, self._bridge)
+            if self._on_mode_changed:
+                self._on_mode_changed(TunnelMode.CLOUDFLARE)
+            self._launch_tunnel(attempt, cancel)
+            return True
+
+    def _begin_attempt(self) -> Tuple[int, threading.Event]:
+        """开一代新的隧道尝试，返回 (代次, 该代次的取消信号)。调用方需持 ``_lock``。
+
+        上一代次的取消信号在这里被置位：还挂在 ``Event.wait`` 上的重试线程会
+        立刻醒来并发现代次对不上，于是自行退出——用户切走了就不该再有隧道被
+        偷偷拉起来。
+        """
+        self._attempt_cancel.set()
+        self._attempt += 1
+        self._launch_count = 0
+        self._url_obtained = False
+        self._attempt_cancel = threading.Event()
+        return self._attempt, self._attempt_cancel
+
+    def _invalidate_attempt(self) -> None:
+        """作废当前代次（不再重试、丢弃迟到回调）。调用方需持 ``_lock``。"""
+        self._attempt_cancel.set()
+        self._attempt += 1
+        self._launch_count = 0
         self._url_obtained = False
 
+    def _launch_tunnel(self, attempt: int, cancel: threading.Event) -> None:
+        """起一次 cloudflared（同一代次内可重复调用，即重试）。"""
         self._tunnel.set_callbacks(
-            on_url=self._on_tunnel_url,
-            on_error=self._on_tunnel_error,
-            on_stopped=self._on_tunnel_stopped,
+            on_url=lambda url: self._on_tunnel_url(attempt, url),
+            on_error=lambda err: self._on_tunnel_error(attempt, err),
+            on_stopped=lambda: self._on_tunnel_stopped(attempt, cancel),
         )
-        self._tunnel.start(self._port)
-        self._mode = TunnelMode.CLOUDFLARE
-        if self._on_mode_changed:
-            self._on_mode_changed(TunnelMode.CLOUDFLARE)
-        return True
+        with self._lock:
+            if attempt != self._attempt:
+                logger.info(
+                    "Skipping tunnel launch: attempt %s 已被 %s 取代",
+                    attempt, self._attempt,
+                )
+                return
+            self._launch_count += 1
+            launch_no = self._launch_count
+            self._url_obtained = False
 
-    def _switch_to_lan(self) -> None:
-        """切换到局域网模式。"""
-        self._keepalive.stop()
-        self._tunnel.stop()
-        restart_server(self._lan_ip, self._port, self._bridge)
-        self._mode = TunnelMode.LAN
-        if self._on_mode_changed:
-            self._on_mode_changed(TunnelMode.LAN)
+        if launch_no > 1:
+            logger.info(f"Restarting cloudflared (attempt={attempt}, #{launch_no})")
 
-    def _fallback_to_lan(self) -> None:
-        """自动回退到局域网模式。"""
-        logger.warning("Falling back to LAN mode")
-        self._switch_to_lan()
+        # 起进程与模式切换必须串行。代次校验在 ``_lock`` 内做完、``start()`` 在锁
+        # 外，中间这段空档足够用户切回局域网：``_switch_to_lan`` 早已 ``stop()``
+        # 完毕，而这个刚拉起来的 cloudflared 再没人管——白占一个 quick tunnel
+        # 配额，让下一次切换更容易撞 429。``_op_lock`` 是 RLock，
+        # ``_switch_to_cloudflare`` 持锁进来时可重入。
+        with self._op_lock:
+            try:
+                self._tunnel.start(self._port)
+            except Exception as e:
+                logger.exception(f"Failed to launch cloudflared: {e}")
+                self._retry_or_fallback(attempt, cancel)
+                return
 
-    def _on_tunnel_url(self, url: str) -> None:
-        self._url_obtained = True
+            # 还有一条锁管不到的路：``stop()``（退出流程）只取 ``_lock``、不取
+            # ``_op_lock``，能在上面这段里作废代次。再确认一次，代次过期就把刚起
+            # 来的进程收掉——回调本来就有代次保护，这里单纯是不留孤儿进程。
+            with self._lock:
+                stale = attempt != self._attempt
+            if stale:
+                logger.warning(
+                    "Tunnel launched after attempt %s was invalidated, stopping it",
+                    attempt,
+                )
+                try:
+                    self._tunnel.stop()
+                except Exception as e:
+                    logger.warning(f"Error stopping orphan cloudflared: {e}")
+
+    def _on_tunnel_url(self, attempt: int, url: str) -> None:
+        with self._lock:
+            if attempt != self._attempt:
+                logger.info(
+                    "Ignoring tunnel URL from stale attempt %s (current %s)",
+                    attempt, self._attempt,
+                )
+                return
+            self._url_obtained = True
         # 公网地址一到手就启动保活：快隧道在无人访问时 20 分钟以上会被
         # Cloudflare 回收（域名随之失效），必须有真实 HTTP 流量持续打进来
         self._keepalive.start(url, get_secret_path())
         if self._on_url:
             self._on_url(url)
 
-    def _on_tunnel_error(self, error: str) -> None:
+    def _on_tunnel_error(self, attempt: int, error: str) -> None:
+        with self._lock:
+            if attempt != self._attempt:
+                return
         logger.error(f"Tunnel error: {error}")
         if self._on_error:
             self._on_error(error)
+
+    def _on_tunnel_stopped(self, attempt: int, cancel: threading.Event) -> None:
+        """cloudflared 进程没了（由独立线程回调，不是监控线程）。
+
+        两条分支语义不同，必须分开：
+        - **拿到过域名**：隧道跑到一半死了（CF 回收、网络断、进程被杀）。此时
+          自动回退是错的——用户手机上的二维码还指着旧域名，突然把服务端搬回
+          局域网只会让「隧道挂了」变成「整个连接没了」。只报错，把决定权留给
+          用户（「重启服务」）。
+        - **从没拿到域名**：启动就失败。先判断是否值得重试，重试次数用尽或撞上
+          限流才回退。
+        """
+        with self._lock:
+            if attempt != self._attempt:
+                logger.info(
+                    "Ignoring stale tunnel-stop event (attempt %s, current %s)",
+                    attempt, self._attempt,
+                )
+                return
+            obtained = self._url_obtained
+
+        # 隧道进程已结束，保活失去意义（继续探测只会不断失败并刷无效告警）
+        self._keepalive.stop()
+
+        if obtained:
+            logger.warning("cloudflared stopped unexpectedly (URL had been obtained)")
+            from phonemic.utils.i18n import I18n
+            # 带上尾部若干行：隧道「跑到一半死掉」的原因（Unauthorized: Tunnel
+            # not found / connection error ...）只在 cloudflared 的 stderr 里，
+            # 只报「进程意外退出」等于什么都没说。
+            msg = self._format_failure(I18n.instance().tr("tunnel.crashed"))
+            if self._on_error:
+                self._on_error(msg)
+            return
+
+        self._retry_or_fallback(attempt, cancel)
+
+    def _format_failure(self, head: str) -> str:
+        """「一句结论 + 空行 + cloudflared 最后若干行」——弹窗的唯一形状。
+
+        行数由 ``CloudflareTunnel.failure_tail`` 决定（8 行），完整 40 行仍进日志。
+        没有输出时补一句「没有任何输出」：空白弹窗会让人以为是界面坏了。
+        """
+        from phonemic.utils.i18n import I18n
+        tail = self._tunnel.failure_tail() or I18n.instance().tr("tunnel.no_output")
+        return f"{head}\n\n{tail}"
+
+    def _retry_or_fallback(self, attempt: int, cancel: threading.Event) -> None:
+        """启动失败后的收口：能重试就重试，否则回退到局域网。"""
+        detail = self._tunnel.failure_detail()
+        rate_limited = self._tunnel.is_rate_limited()
+        with self._lock:
+            if attempt != self._attempt:
+                return
+            retries_done = max(0, self._launch_count - 1)
+
+        if not rate_limited and retries_done < len(self._retry_delays):
+            delay = self._retry_delays[retries_done]
+            logger.warning(
+                "cloudflared 未拿到域名（%s），%g 秒后重试（第 %d/%d 次）",
+                detail or "无输出", delay, retries_done + 1, len(self._retry_delays),
+            )
+            self._schedule_retry(attempt, cancel, delay)
+            return
+
+        # 限流走的节奏不一样：窗口是秒级，等一会儿就通，值得单独排一次重试。
+        if rate_limited and retries_done < len(self._rate_limit_delays):
+            delay = self._rate_limit_delays[retries_done]
+            logger.warning(
+                "cloudflared 被 Cloudflare 限流（%s），%g 秒后重试（第 %d/%d 次）",
+                detail or "无输出", delay, retries_done + 1,
+                len(self._rate_limit_delays),
+            )
+            self._schedule_retry(attempt, cancel, delay)
+            return
+
+        from phonemic.utils.i18n import I18n
+        i18n = I18n.instance()
+        head = i18n.tr("tunnel.rate_limited" if rate_limited else "tunnel.start_failed")
+        logger.error(
+            "Tunnel start failed (attempt=%s, launches=%d, rate_limited=%s): %s",
+            attempt, retries_done + 1, rate_limited, detail or "<no output>",
+        )
+        self._fallback_to_lan(self._format_failure(head))
+
+    def _schedule_retry(
+        self, attempt: int, cancel: threading.Event, delay: float
+    ) -> None:
+        """等 ``delay`` 秒后在同一代次内重起 cloudflared（服务端不重启）。"""
+
+        def _run() -> None:
+            if cancel.wait(delay):
+                logger.info("Tunnel retry cancelled (mode switched)")
+                return
+            with self._lock:
+                if attempt != self._attempt:
+                    return
+            self._launch_tunnel(attempt, cancel)
+
+        threading.Thread(target=_run, name="tunnel-retry", daemon=True).start()
+
+    # ---- 局域网模式 ----
+
+    def _switch_to_lan(self) -> bool:
+        """切换到局域网模式。返回服务端是否成功搬回局域网。
+
+        **这里每一句都不能抛**：它既是用户手动切换的落点，也是自动回退的落点。
+        早先 ``tunnel.stop()`` 抛 ``RuntimeError: cannot join current thread``
+        时，restart_server 与 mode_changed 都没执行 ⇒ 服务端留在 127.0.0.1（手机
+        连不上）、界面停在「切换中…」。所以停隧道单独兜住异常，剩下的步骤照走。
+
+        重启服务端同理：端口没及时释放时它会 bind 失败，异常一样会把
+        ``mode_changed`` 和错误上报挤掉，症状与上面完全相同。失败只记在返回值里，
+        由调用方并进弹窗——**先让界面可用，再讲哪一步没成**。
+        """
+        with self._op_lock:
+            with self._lock:
+                self._invalidate_attempt()
+                self._mode = TunnelMode.LAN
+
+            self._keepalive.stop()
+            try:
+                self._tunnel.stop()
+            except Exception as e:
+                # 停不掉也要继续：服务端必须搬回局域网，否则手机彻底连不上
+                logger.warning(f"Error stopping tunnel while switching to LAN: {e}")
+
+            restart_ok = True
+            try:
+                restart_server(self._lan_ip, self._port, self._bridge)
+            except Exception as e:
+                restart_ok = False
+                logger.exception(
+                    f"Failed to restart server on {self._lan_ip}:{self._port}: {e}"
+                )
+
+            if self._on_mode_changed:
+                self._on_mode_changed(TunnelMode.LAN)
+            return restart_ok
+
+    def _fallback_to_lan(self, reason: str = "") -> None:
+        """自动回退到局域网模式，并把原因告诉用户。
+
+        顺序是「先切模式、后报错」：``_switch_to_lan`` 末尾会发 mode_changed，
+        界面据此解除「切换中」并恢复菜单；之后再弹错误框，用户面对的是一个可用
+        的界面，而不是一个卡住的转圈。
+        """
+        logger.warning(f"Falling back to LAN mode{': ' + reason if reason else ''}")
+        restart_ok = True
+        try:
+            restart_ok = self._switch_to_lan()
+        except Exception as e:
+            # 最后一道保险：上面已经逐句兜住，仍不许异常吃掉错误上报——界面收不到
+            # 信号就会永远停在「切换中…」，而这正是本轮要根除的那个症状。
+            restart_ok = False
+            logger.exception(f"Unexpected error while switching to LAN: {e}")
+
+        if not restart_ok:
+            from phonemic.utils.i18n import I18n
+            note = I18n.instance().tr("tunnel.lan_restart_failed", port=self._port)
+            reason = f"{reason}\n\n{note}" if reason else note
+        if reason and self._on_error:
+            self._on_error(reason)
+
+    # ---- 回调转发 ----
 
     def _on_keepalive_state(self, reachable: bool) -> None:
         """保活探测到公网入口可达性翻转（从保活线程回调，仅翻转时触发一次）。"""
@@ -171,21 +441,9 @@ class TunnelManager:
         if self._on_reachability:
             self._on_reachability(reachable)
 
-    def _on_tunnel_stopped(self) -> None:
-        # 隧道进程已结束，保活失去意义（继续探测只会不断失败并刷无效告警）
-        self._keepalive.stop()
-        from phonemic.utils.i18n import I18n
-        if not self._url_obtained:
-            logger.warning("cloudflared stopped before URL was obtained, falling back")
-            self._fallback_to_lan()
-            if self._on_error:
-                self._on_error(I18n.instance().tr("tunnel.start_failed"))
-        else:
-            logger.warning("cloudflared stopped unexpectedly")
-            if self._on_error:
-                self._on_error(I18n.instance().tr("tunnel.crashed"))
-
     def stop(self) -> None:
         """停止隧道和清理。"""
+        with self._lock:
+            self._invalidate_attempt()   # 退出时不该还有重试线程在等着拉起隧道
         self._keepalive.stop()
         self._tunnel.stop()
