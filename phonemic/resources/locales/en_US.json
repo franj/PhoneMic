@@ -130,6 +130,10 @@
     "mode_last": "Use last selected network",
     "mode_ask": "Ask every startup",
     "mode_tooltip": "How to determine the network address on program startup",
+    "tunnel_group": "Cloudflare Tunnel",
+    "tunnel_max_attempts": "Max attempts",
+    "attempts_suffix": " times",
+    "tunnel_max_attempts_tooltip": "How many times to try starting the Cloudflare tunnel before showing an error and falling back to LAN mode (includes the first attempt). Rate limiting (429) retries follow the same count.",
     "mobile_phone_hint": "Both can also be changed on the phone under Settings; phone changes apply here immediately."
   },
   "ip_selector": {

@@ -19,6 +19,15 @@ MOBILE_MAX_RECORDS_MIN = 5
 MOBILE_MAX_RECORDS_MAX = 50
 QUICK_ACTION_MAX = 6          # 输入框下方一行最多放 6 个，多了按钮就挤成一条线
 
+# Cloudflare 隧道启动最多尝试次数（含首次，用尽才弹失败框）：范围与默认值
+# 定义在 phonemic.tunnel.attempts 这一处，配置读入、运行时与设置页共用。
+from phonemic.tunnel.attempts import (
+    DEFAULT_MAX_ATTEMPTS as TUNNEL_MAX_ATTEMPTS_DEFAULT,
+    MIN_MAX_ATTEMPTS as TUNNEL_MAX_ATTEMPTS_MIN,
+    MAX_MAX_ATTEMPTS as TUNNEL_MAX_ATTEMPTS_MAX,
+    clamp_max_attempts,
+)
+
 # 手机端可写回的配置键 —— 白名单，不在表里的一律丢弃（见 api.py 的 config 上行分支）
 MOBILE_UPLINK_KEYS = (
     "mobile_max_records",
@@ -135,6 +144,7 @@ class SettingsManager(QObject):
             "auto_start_silent": False,           # 开机自启时是否静默（不显示主窗口）
             "auth_method": "tofu",                # 认证方式: "tofu"(手动审批), "url_fragment"(扫码认证)
             "text_input_mode": "paste",           # 上屏方式: "paste"(剪贴板+Ctrl+V), "type"(模拟键盘逐字符输入), "direct"(模拟键盘+识别过程中直接输入)
+            "tunnel_max_attempts": TUNNEL_MAX_ATTEMPTS_DEFAULT,  # Cloudflare 启动最多尝试次数（含首次），用尽才弹失败框
         }
         print(f"default lan is {default['language']}")
         
@@ -174,6 +184,11 @@ class SettingsManager(QObject):
                 # 校验 text_input_mode
                 if loaded.get("text_input_mode") not in ("paste", "type", "direct"):
                     loaded["text_input_mode"] = default["text_input_mode"]
+                # 最多尝试次数：越界夹到范围内而不是重置（保留用户「想多试几次」
+                # 的意图）；非整数（含 bool）回落默认。规则见 attempts.clamp_max_attempts
+                loaded["tunnel_max_attempts"] = clamp_max_attempts(
+                    loaded.get("tunnel_max_attempts")
+                )
                 # 校验 mobile_send_mode（"" 表示不干预，手机端用自己的默认值）
                 if loaded.get("mobile_send_mode") not in ("", "auto", "manual"):
                     loaded["mobile_send_mode"] = default["mobile_send_mode"]

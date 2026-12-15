@@ -131,6 +131,10 @@
     "mode_last": "使用上次选择的网络",
     "mode_ask": "每次启动询问",
     "mode_tooltip": "选择程序启动时如何确定网络地址",
+    "tunnel_group": "Cloudflare 隧道",
+    "tunnel_max_attempts": "最多尝试次数",
+    "attempts_suffix": "次",
+    "tunnel_max_attempts_tooltip": "连接 Cloudflare 隧道失败时最多自动尝试多少次（含第一次）。用尽后才会弹出错误提示并回退到局域网模式；被限流（429）时也按这个次数重试。",
     "mobile_phone_hint": "这两项在手机端「设置」页也能改，手机上的改动会立即同步到这里。"
   },
   "ip_selector": {

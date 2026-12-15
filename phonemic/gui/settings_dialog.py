@@ -14,7 +14,12 @@ from PySide6.QtWidgets import (
     QDialogButtonBox, QScrollArea, QWidget, QMessageBox
 )
 
-from phonemic.utils.settings_manager import SettingsManager
+from phonemic.utils.settings_manager import (
+    SettingsManager,
+    TUNNEL_MAX_ATTEMPTS_MIN,
+    TUNNEL_MAX_ATTEMPTS_MAX,
+    TUNNEL_MAX_ATTEMPTS_DEFAULT,
+)
 from phonemic.utils.i18n import I18n
 from phonemic.utils import i18n
 # 暂时导入 startup 桩（后续实现）
@@ -55,6 +60,7 @@ class SettingsDialog(QDialog):
         content_layout.addWidget(self._create_hud_group())
         # 上屏方式只由主界面菜单栏与托盘菜单提供，不进设置窗口
         content_layout.addWidget(self._create_mobile_group())
+        content_layout.addWidget(self._create_tunnel_group())
         content_layout.addWidget(self._create_close_action_group())
         content_layout.addWidget(self._create_startup_group())   # 新增
         content_layout.addWidget(self._create_other_group())
@@ -120,6 +126,27 @@ class SettingsDialog(QDialog):
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #888; font-size: 11px;")
         layout.addRow(hint)
+
+        return group
+
+    def _create_tunnel_group(self):
+        group = QGroupBox(self.i18n.tr("settings.tunnel_group"))
+        layout = QFormLayout(group)
+        layout.setSpacing(12)
+        layout.setContentsMargins(12, 16, 12, 12)
+
+        # 「最多尝试次数」：含首次，用尽才弹失败框并回退局域网。
+        # 范围上限与 SettingsManager 的校验常量同源，避免两处各写一个数。
+        self.tunnel_attempts_spin = QSpinBox()
+        self.tunnel_attempts_spin.setRange(TUNNEL_MAX_ATTEMPTS_MIN, TUNNEL_MAX_ATTEMPTS_MAX)
+        self.tunnel_attempts_spin.setSuffix(self.i18n.tr("settings.attempts_suffix"))
+        self.tunnel_attempts_spin.setToolTip(
+            self.i18n.tr("settings.tunnel_max_attempts_tooltip")
+        )
+        layout.addRow(
+            self.i18n.tr("settings.tunnel_max_attempts") + ":",
+            self.tunnel_attempts_spin,
+        )
 
         return group
 
@@ -216,6 +243,10 @@ class SettingsDialog(QDialog):
         self.max_records_spin.setValue(self.sm.get("mobile_max_records", 10))
         self.set_combo_index(self.send_mode_combo, self.sm.get("mobile_send_mode", "") or "")
 
+        self.tunnel_attempts_spin.setValue(
+            self.sm.get("tunnel_max_attempts", TUNNEL_MAX_ATTEMPTS_DEFAULT)
+        )
+
         # 关闭行为
         close_action = self.sm.get("close_action", None)
         if close_action == "quit":
@@ -255,6 +286,8 @@ class SettingsDialog(QDialog):
 
         # 发送方式（""=默认，不下发偏好）
         self.sm.set("mobile_send_mode", self.send_mode_combo.currentData() or "")
+
+        self.sm.set("tunnel_max_attempts", self.tunnel_attempts_spin.value())
 
         # 关闭行为
         current_index = self.close_combo.currentIndex()

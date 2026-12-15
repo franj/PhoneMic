@@ -477,3 +477,18 @@ def test_dialog_follows_phone_side_changes(qtbot, settings_manager):
     dialog.accept()
     assert settings_manager.get("mobile_send_mode") == "manual"
     assert settings_manager.get("mobile_max_records") == 25
+
+
+def test_tunnel_attempts_spin_round_trips_setting(qtbot, settings_manager, mock_languages):
+    """「最多尝试次数」控件：打开时回显已存的值，确定后写回配置。
+
+    默认值本身归 SettingsManager 的默认用例管，这里不重复断言 5。
+    """
+    settings_manager.set("tunnel_max_attempts", 3)
+    dialog = SettingsDialog()
+    qtbot.addWidget(dialog)
+    assert dialog.tunnel_attempts_spin.value() == 3
+
+    dialog.tunnel_attempts_spin.setValue(7)
+    dialog.accept()
+    assert settings_manager.get("tunnel_max_attempts") == 7

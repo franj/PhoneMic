@@ -8,24 +8,28 @@ import threading
 from typing import Callable, Optional, Sequence, Tuple
 
 from phonemic.server.api import get_secret_path, restart_server
+from phonemic.tunnel.attempts import DEFAULT_MAX_ATTEMPTS, clamp_max_attempts
 from phonemic.tunnel.cloudflare import CloudflareTunnel
 from phonemic.tunnel.keepalive import TunnelKeepalive
 from phonemic.tunnel.mode import TunnelMode
 
 logger = logging.getLogger(__name__)
 
-#: cloudflared 没拿到域名就退出后的重试间隔（秒）。元组长度即重试次数，
-#: 首次启动不计。快隧道偶发的失败（QUIC 被拦、边缘抖动、域名下发超时）重试
-#: 一两次就能过；间隔逐次拉长，给对端留收敛时间。
+#: cloudflared 没拿到域名就退出后的重试**节奏**（秒）。上限不再是它——试几次由
+#: ``DEFAULT_MAX_ATTEMPTS`` / 用户设置 ``tunnel_max_attempts`` 决定；这里只描述
+#: 间隔：第 1 次重试等 3 秒、第 2 次等 8 秒，再往后沿用最后一个间隔（8 秒）。
 DEFAULT_RETRY_DELAYS: Tuple[float, ...] = (3.0, 8.0)
 
-#: 被 Cloudflare 限流（429 / error code 1015）时的重试间隔。
+#: 被 Cloudflare 限流（429 / error code 1015）时的重试间隔（秒）。
 #:
-#: 与普通失败分开定，因为节奏完全不同：1015 的窗口实测是**秒级**——同一次会话
-#: 里首发撞限流、隔几秒手动再切就通了（现场日志时间戳相差 ~5s）。所以「等一会
-#: 儿再试」是对的，只是别用普通失败的 3s/8s 那套节奏，也不必像早先那样直接
-#: 放弃让用户自己点。一次、5 秒，最坏代价是「切换中…」多停 5 秒。
-DEFAULT_RATE_LIMIT_DELAYS: Tuple[float, ...] = (5.0,)
+#: 429 的窗口实测是**秒级**——现场日志里首发撞限流、隔几秒再试就通了（时间戳
+#: 相差 ~5s），所以固定 5 秒重试即可；重试次数跟着 ``max_attempts`` 走。
+DEFAULT_RATE_LIMIT_DELAY: float = 5.0
+
+#: 启动失败时最多尝试几次（**含首次**），用尽才弹失败框并回退局域网。
+#:
+#: 默认值与取值范围定义在 ``phonemic.tunnel.attempts``（配置层、设置页共用那份），
+#: 这里从该模块导入；用户设置键为 ``tunnel_max_attempts``，1 表示不重试。
 
 
 class TunnelManager:
@@ -51,7 +55,8 @@ class TunnelManager:
         bridge,
         lan_ip: str = "127.0.0.1",
         retry_delays: Sequence[float] = DEFAULT_RETRY_DELAYS,
-        rate_limit_delays: Sequence[float] = DEFAULT_RATE_LIMIT_DELAYS,
+        rate_limit_delay: float = DEFAULT_RATE_LIMIT_DELAY,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     ):
         self._port = port
         self._bridge = bridge
@@ -71,7 +76,17 @@ class TunnelManager:
         self._launch_count = 0
         self._attempt_cancel = threading.Event()
         self._retry_delays = tuple(retry_delays)
-        self._rate_limit_delays = tuple(rate_limit_delays)
+        self._rate_limit_delay = max(0.0, float(rate_limit_delay))
+        self._max_attempts = clamp_max_attempts(max_attempts)
+
+    @property
+    def max_attempts(self) -> int:
+        return self._max_attempts
+
+    def set_max_attempts(self, value) -> None:
+        """更新「最多尝试次数」（设置改动实时生效，无需重启）。"""
+        with self._lock:
+            self._max_attempts = clamp_max_attempts(value)
 
     @property
     def mode(self) -> TunnelMode:
@@ -317,42 +332,59 @@ class TunnelManager:
         return f"{head}\n\n{tail}"
 
     def _retry_or_fallback(self, attempt: int, cancel: threading.Event) -> None:
-        """启动失败后的收口：能重试就重试，否则回退到局域网。"""
+        """启动失败后的收口：还有尝试额度就重试，用尽才回退到局域网。
+
+        ``_launch_count`` 是本代次已启动次数（含刚失败那次）。总尝试次数取自
+        ``_max_attempts``（用户设置 ``tunnel_max_attempts``，默认 5，含首次）；
+        达到上限才弹失败框。限流与普通失败的**节奏**不同，但额度共用同一份。
+        """
         detail = self._tunnel.failure_detail()
         rate_limited = self._tunnel.is_rate_limited()
         with self._lock:
             if attempt != self._attempt:
                 return
-            retries_done = max(0, self._launch_count - 1)
+            launches = self._launch_count
+            max_attempts = self._max_attempts
 
-        if not rate_limited and retries_done < len(self._retry_delays):
-            delay = self._retry_delays[retries_done]
-            logger.warning(
-                "cloudflared 未拿到域名（%s），%g 秒后重试（第 %d/%d 次）",
-                detail or "无输出", delay, retries_done + 1, len(self._retry_delays),
-            )
-            self._schedule_retry(attempt, cancel, delay)
-            return
-
-        # 限流走的节奏不一样：窗口是秒级，等一会儿就通，值得单独排一次重试。
-        if rate_limited and retries_done < len(self._rate_limit_delays):
-            delay = self._rate_limit_delays[retries_done]
-            logger.warning(
-                "cloudflared 被 Cloudflare 限流（%s），%g 秒后重试（第 %d/%d 次）",
-                detail or "无输出", delay, retries_done + 1,
-                len(self._rate_limit_delays),
-            )
-            self._schedule_retry(attempt, cancel, delay)
-            return
+        if launches < max_attempts:
+            delay = self._retry_delay_for(launches - 1, rate_limited)
+            if delay is not None:
+                retry_no = launches                # 即将进行的是第几次重试
+                total_retries = max_attempts - 1
+                if rate_limited:
+                    logger.warning(
+                        "cloudflared 被 Cloudflare 限流（%s），%g 秒后重试（第 %d/%d 次）",
+                        detail or "无输出", delay, retry_no, total_retries,
+                    )
+                else:
+                    logger.warning(
+                        "cloudflared 未拿到域名（%s），%g 秒后重试（第 %d/%d 次）",
+                        detail or "无输出", delay, retry_no, total_retries,
+                    )
+                self._schedule_retry(attempt, cancel, delay)
+                return
 
         from phonemic.utils.i18n import I18n
         i18n = I18n.instance()
         head = i18n.tr("tunnel.rate_limited" if rate_limited else "tunnel.start_failed")
         logger.error(
             "Tunnel start failed (attempt=%s, launches=%d, rate_limited=%s): %s",
-            attempt, retries_done + 1, rate_limited, detail or "<no output>",
+            attempt, launches, rate_limited, detail or "<no output>",
         )
         self._fallback_to_lan(self._format_failure(head))
+
+    def _retry_delay_for(self, retry_index: int, rate_limited: bool) -> Optional[float]:
+        """第 ``retry_index`` 次重试（从 0 数）该等几秒；不该重试返回 None。
+
+        限流固定等 ``_rate_limit_delay``；普通失败走 ``_retry_delays`` 递增曲线，
+        超出元组长度后沿用最后一个间隔。普通曲线为空元组表示「普通失败不重试」
+        （用例靠它只验证限流那套节奏）。
+        """
+        if rate_limited:
+            return self._rate_limit_delay
+        if not self._retry_delays:
+            return None
+        return self._retry_delays[min(retry_index, len(self._retry_delays) - 1)]
 
     def _schedule_retry(
         self, attempt: int, cancel: threading.Event, delay: float

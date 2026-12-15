@@ -50,7 +50,7 @@ _TS_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})Z\s*")
 #:     error="..." status_code="429 Too Many Requests"
 #:
 #: （``1015`` 是 Cloudflare 的限流错误码。）这种失败**值得等一会儿再试**，但
-#: 间隔必须比普通失败长，见 ``manager.DEFAULT_RATE_LIMIT_DELAYS``。
+#: 间隔必须比普通失败长，见 ``manager.DEFAULT_RATE_LIMIT_DELAY``。
 _RATE_LIMIT_HINTS = ("429", "too many requests", "error code: 1015")
 
 

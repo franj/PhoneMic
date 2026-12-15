@@ -361,5 +361,34 @@ def test_mobile_quick_bar_missing_key_merges_as_off(mock_config_path, reset_sing
     assert sm.get("mobile_max_records") == 20
 
 
+def test_tunnel_max_attempts_default_is_five(mock_config_path, reset_singleton):
+    """Cloudflare 最多尝试次数默认 5（含首次）——对应管理器的 DEFAULT_MAX_ATTEMPTS。"""
+    sm = SettingsManager.instance()
+    assert sm.get("tunnel_max_attempts") == 5
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        pytest.param(999, 20, id="out-of-range-clamped"),
+        pytest.param("abc", 5, id="bad-type-falls-back"),
+    ],
+)
+def test_tunnel_max_attempts_load_validation(
+    mock_config_path, reset_singleton, raw, expected
+):
+    """读盘时必须过一遍校验：越界夹回 20，脏类型回落默认。
+
+    具体边界（1/20、bool 等）由 clamp_max_attempts 自己的参数化用例管；这里只守
+    「加载路径确实调用了校验」，不重复枚举。
+    """
+    config_file = mock_config_path / "settings.json"
+    with open(config_file, "w", encoding="utf-8") as f:
+        json.dump({"tunnel_max_attempts": raw}, f)
+
+    sm = SettingsManager.instance()
+    assert sm.get("tunnel_max_attempts") == expected
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -16,11 +16,11 @@ from phonemic.tunnel.cloudflare import CloudflareTunnel
 
 @pytest.fixture
 def manager():
-    # 默认关掉重试（retry_delays=()）：多数用例关心的是「失败之后回退做对了没」，
+    # 默认关掉重试（max_attempts=1）：多数用例关心的是「失败之后回退做对了没」，
     # 重试路径由 TestRetryAndFallback 单独覆盖。
     return TunnelManager(
         port=12000, bridge=MagicMock(), lan_ip="192.168.1.100",
-        retry_delays=(), rate_limit_delays=(),
+        retry_delays=(), max_attempts=1,
     )
 
 
@@ -355,39 +355,40 @@ class TestLaunchIsSerialisedWithSwitch:
 
 
 class TestRetryAndFallback:
-    """启动失败先重试，次数用尽或撞上限流才回退。"""
+    """启动失败先重试，尝试次数用尽才回退。"""
 
-    def _mgr(self, retry_delays, rate_limit_delays=()):
+    def _mgr(self, retry_delays=(), rate_limit_delay=0.01, max_attempts=1):
         return TunnelManager(
             port=12000, bridge=MagicMock(), lan_ip="192.168.1.100",
-            retry_delays=retry_delays, rate_limit_delays=rate_limit_delays,
+            retry_delays=retry_delays,
+            rate_limit_delay=rate_limit_delay,
+            max_attempts=max_attempts,
         )
 
     @patch("phonemic.tunnel.manager.restart_server")
     @pytest.mark.parametrize(
-        "retry_delays, rate_limit_delays, rate_limited, detail",
+        "retry_delays, rate_limited, detail",
         [
             pytest.param(
-                (0.01,), (), False, "ERR dial tcp: i/o timeout", id="plain-failure"
+                (0.01,), False, "ERR dial tcp: i/o timeout", id="plain-failure"
             ),
             pytest.param(
-                (), (0.01,), True,
+                (), True,
                 "ERR Error unmarshaling QuickTunnel response: error code: 1015",
                 id="rate-limited",
             ),
         ],
     )
     def test_retry_pacing_then_fallback(
-        self, mock_restart, retry_delays, rate_limit_delays, rate_limited, detail
+        self, mock_restart, retry_delays, rate_limited, detail
     ):
         """失败先按各自节奏重试一次，仍失败才回退到局域网。
 
-        两行参数是两种「失败」的节奏：普通失败走 ``retry_delays``；被 Cloudflare
-        限流（1015）走 ``rate_limit_delays``。后者那行刻意把通用重试清空——现场
-        日志（2026-12-14）显示首发撞 429、隔几秒手动再切就通，说明按普通失败
-        直接放弃是过度保守，限流需要自己那套间隔。
+        两行参数是两种「失败」的节奏：普通失败走 ``retry_delays`` 曲线；被
+        Cloudflare 限流（1015）固定等 ``rate_limit_delay``。后者那行刻意把普通
+        重试清空——两种失败的额度共用 ``max_attempts``，但节奏各管各的。
         """
-        manager = self._mgr(retry_delays=retry_delays, rate_limit_delays=rate_limit_delays)
+        manager = self._mgr(retry_delays=retry_delays, max_attempts=2)
         tunnel = MagicMock()
         tunnel.is_available.return_value = True
         tunnel.failure_detail.return_value = detail
@@ -410,16 +411,67 @@ class TestRetryAndFallback:
             time.sleep(0.01)
         assert tunnel.start.call_count == 2
 
-        # 重试也失败 → 用尽 → 回退
+        # 重试也失败 → 用尽（max_attempts=2）→ 回退
         manager._on_tunnel_stopped(attempt, cancel)
         assert manager.mode == TunnelMode.LAN
         mock_restart.assert_called_with("192.168.1.100", 12000, manager._bridge)
         on_error.assert_called_once()
 
     @patch("phonemic.tunnel.manager.restart_server")
+    def test_rate_limited_uses_new_attempts_before_fallback(self, mock_restart):
+        """429 会一路重试到尝试上限（含首发共 3 次），且上限取的是「改过的设置」。
+
+        构造给 5、运行中改小到 3：既是「限流用满额度」这条需求的回归，也钉住
+        ``set_max_attempts`` 改动实时生效（下一次收口就按 3 算，不是 5）。
+        """
+        manager = self._mgr(rate_limit_delay=0.01, max_attempts=5)
+        manager.set_max_attempts(3)
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        tunnel.failure_detail.return_value = "quick tunnel provisioning failed with status 429"
+        tunnel.is_rate_limited.return_value = True
+        manager._tunnel = tunnel
+        on_error = MagicMock()
+        manager.set_callbacks(on_error=on_error)
+
+        with manager._lock:
+            manager._mode = TunnelMode.CLOUDFLARE
+            attempt, cancel = manager._begin_attempt()
+        manager._launch_tunnel(attempt, cancel)
+
+        for expected in (2, 3):
+            manager._on_tunnel_stopped(attempt, cancel)
+            assert manager.mode == TunnelMode.CLOUDFLARE, f"第 {expected - 1} 次重试后不该回退"
+            deadline = time.monotonic() + 2.0
+            while tunnel.start.call_count < expected and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert tunnel.start.call_count == expected
+
+        # 第 3 次（== 新上限）仍被限流 → 这回收口
+        manager._on_tunnel_stopped(attempt, cancel)
+        assert manager.mode == TunnelMode.LAN
+        on_error.assert_called_once()
+        assert tunnel.start.call_count == 3
+
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            pytest.param(0, 1, id="below-min"),
+            pytest.param(999, 20, id="above-max"),
+            pytest.param("abc", 5, id="not-a-number"),
+            pytest.param(True, 5, id="bool-is-not-count"),
+        ],
+    )
+    def test_max_attempts_clamped(self, raw, expected):
+        """脏值不能把重试变成死循环或当场不试：夹到 1..20，非整数回落默认。"""
+        manager = TunnelManager(port=12000, bridge=MagicMock())
+        manager.set_max_attempts(raw)
+        assert manager.max_attempts == expected
+
+    @patch("phonemic.tunnel.manager.restart_server")
     def test_switch_to_lan_cancels_pending_retry(self, mock_restart):
         """用户切走时，等着重试的线程必须立刻放弃，不能偷偷再把隧道拉起来。"""
-        manager = self._mgr((0.05,))
+        manager = self._mgr(retry_delays=(0.05,), max_attempts=5)
         tunnel = MagicMock()
         tunnel.is_available.return_value = True
         tunnel.failure_detail.return_value = "ERR boom"

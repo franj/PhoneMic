@@ -32,7 +32,7 @@ from phonemic.gui.mouse_debug import MouseDebugWindow
 from phonemic.gui.tray import SystemTray
 from phonemic.server.api import start_server, stop_server, restart_server, set_secure_channel, get_secret_path, request_client_rescan, resolve_approval
 from phonemic.tunnel.e2ee import SecureChannel
-from phonemic.tunnel.manager import TunnelManager
+from phonemic.tunnel.manager import TunnelManager, DEFAULT_MAX_ATTEMPTS
 from phonemic.tunnel.mode import TunnelMode, set_mode, get_mode, effective_auth_method
 from phonemic.utils.network import get_all_lan_ips, find_free_port, find_candidate_by_mac
 from phonemic.utils.debug import is_debug_mode, set_debug_mode
@@ -252,6 +252,9 @@ def main():
 
     # 6. 隧道管理（Cloudflare / LAN 模式切换）
     tunnel_mgr = TunnelManager(actual_port, bridge, selected_ip)
+    # 最多尝试次数（含首次）取自设置，并实时跟随修改——改完不必重启程序
+    tunnel_mgr.set_max_attempts(sm.get("tunnel_max_attempts", DEFAULT_MAX_ATTEMPTS))
+    sm.connect_changed("tunnel_max_attempts", tunnel_mgr.set_max_attempts)
 
     def _on_tunnel_url(url: str):
         bridge.emit("tunnel_url", url)

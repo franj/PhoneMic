@@ -131,6 +131,10 @@
     "mode_last": "使用上次選擇的網絡",
     "mode_ask": "每次啟動詢問",
     "mode_tooltip": "選擇程式啟動時如何決定網絡地址",
+    "tunnel_group": "Cloudflare 隧道",
+    "tunnel_max_attempts": "最多嘗試次數",
+    "attempts_suffix": "次",
+    "tunnel_max_attempts_tooltip": "連接 Cloudflare 隧道失敗時最多自動嘗試多少次（含第一次）。用盡後才會彈出錯誤提示並回退到區域網絡模式；被限流（429）時也按這個次數重試。",
     "mobile_phone_hint": "這兩項在手機端「設定」頁也能改，手機上的改動會立即同步到這裡。"
   },
   "ip_selector": {
