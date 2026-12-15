@@ -9,7 +9,7 @@ import logging
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QFormLayout,
+    QDialog, QVBoxLayout, QFormLayout, QHBoxLayout,
     QGroupBox, QSpinBox, QComboBox, QCheckBox, QLabel,
     QDialogButtonBox, QScrollArea, QWidget, QMessageBox
 )
@@ -38,7 +38,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle(self.i18n.tr("settings.title"))
         self.setModal(True)
 
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(620)   # 两列各留约 300px，窄于此「手机端」说明文字会挤成细条
 
         self._setup_ui()
         self._load_settings()
@@ -53,18 +53,30 @@ class SettingsDialog(QDialog):
 
         content_widget = QWidget()
         main_layout.addWidget(content_widget)
-        content_layout = QVBoxLayout(content_widget)
-        content_layout.setSpacing(16)
-        content_layout.setContentsMargins(0, 0, 0, 0)
+        columns_layout = QHBoxLayout(content_widget)
+        columns_layout.setSpacing(16)
+        columns_layout.setContentsMargins(0, 0, 0, 0)
 
-        content_layout.addWidget(self._create_hud_group())
+        # 两列排布：左列「功能与设备」（悬浮窗 / 手机端 / 隧道），
+        # 右列「应用行为与系统」（启动 / 关闭 / 其它）。列高尽量对齐，一屏看全；
+        # 分组与控件均未改动，窗口仍可横向拉伸，两列等分。
+        left_column = QVBoxLayout()
+        left_column.setSpacing(16)
+        left_column.addWidget(self._create_hud_group())
         # 上屏方式只由主界面菜单栏与托盘菜单提供，不进设置窗口
-        content_layout.addWidget(self._create_mobile_group())
-        content_layout.addWidget(self._create_tunnel_group())
-        content_layout.addWidget(self._create_close_action_group())
-        content_layout.addWidget(self._create_startup_group())   # 新增
-        content_layout.addWidget(self._create_other_group())
-        content_layout.addStretch()
+        left_column.addWidget(self._create_mobile_group())
+        left_column.addWidget(self._create_tunnel_group())
+        left_column.addStretch()
+
+        right_column = QVBoxLayout()
+        right_column.setSpacing(16)
+        right_column.addWidget(self._create_startup_group())
+        right_column.addWidget(self._create_close_action_group())
+        right_column.addWidget(self._create_other_group())
+        right_column.addStretch()
+
+        columns_layout.addLayout(left_column, 1)
+        columns_layout.addLayout(right_column, 1)
 
         self.button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         self.button_box.accepted.connect(self.accept)
