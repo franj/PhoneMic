@@ -38,8 +38,8 @@ VENDOR_CACHE = PROJECT_ROOT / "build" / "vendor"
 VENDORS = [
     {
         "name": "cloudflared",
-        "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-windows-amd64.exe",
-        "sha256": "2493dbc168923bb3e59e5e7716f71deced92992eea9acd6e9d74f84ac7751343",
+        "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe",
+        "sha256": "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba",
         "dest": "bin/cloudflared.exe",
     },
 ]

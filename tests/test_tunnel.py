@@ -292,13 +292,23 @@ class TestDiagnostics:
                 "1015",
                 id="real-1015",
             ),
+            pytest.param(
+                [
+                    "2026-12-15T03:50:36Z INF Requesting new quick Tunnel on trycloudflare.com...",
+                    "quick tunnel provisioning failed with status 429",
+                ],
+                "status 429",
+                id="real-2026.12",
+            ),
         ],
     )
     def test_rate_limit_detection(self, lines, needle):
-        """限流的两种长相都要认：直白的 429，和现场那条「看着像解析 bug」的 1015。
+        """限流的几种长相都要认：直白的 429、现场那条「看着像解析 bug」的 1015，
+        以及 2026.12.0 起改成的无 ERR 前缀短句。
 
-        后者尤其重要：``Error unmarshaling`` / ``invalid character`` 会让人以为是
-        程序自己的 bug，真因在末端的 ``status_code="429"`` 与 ``error code: 1015``。
+        1015 尤其重要：``Error unmarshaling`` / ``invalid character`` 会让人以为
+        是程序自己的 bug，真因在末端的 ``status_code="429"`` 与 ``error code:
+        1015``。新版短句则没有 ``ERR`` 标记，靠 ``429`` 本身命中。
         """
         tunnel = CloudflareTunnel()
         for line in lines:
