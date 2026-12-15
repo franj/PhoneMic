@@ -524,13 +524,15 @@ class TestQuickBar:
         keys = [m["keys"] for m in sent_messages(quick_bar_page) if m["type"] == "key"]
         assert keys == ["ctrl+z"]
 
-    def test_config_replaces_actions_and_labels(self, quick_bar_page):
-        """PC 下发的列表覆盖本地；没写 label 的走语言包，写了的用用户的字"""
+    def test_config_replaces_actions_ignores_legacy_label(self, quick_bar_page):
+        """PC 下发列表覆盖本地；按钮名写死为语言包文案，旧数据里的 label 一律不认"""
         quick_bar_page.evaluate(
             "() => window.__mockWS.triggerMessage({type: 'config', mobile_quick_actions: "
             "[{keys: 'enter'}, {keys: 'ctrl+z', label: '我的撤销'}]})"
         )
-        assert self._labels(quick_bar_page) == [MOBILE_I18N["qa_enter"], "我的撤销"]
+        assert self._labels(quick_bar_page) == [
+            MOBILE_I18N["qa_enter"], MOBILE_I18N["qa_undo"],
+        ]
 
     def test_hidden_when_switch_off(self, quick_bar_page):
         quick_bar_page.evaluate(
@@ -661,18 +663,25 @@ class TestSettingsPanel:
             "ctrl+z", "ctrl+a, delete", "shift+enter", "enter",
         ]
 
-    def test_rename_label_sends(self, mobile_page):
+    def test_no_rename_input_on_list(self, mobile_page):
+        """快捷按钮不提供改名：列表里只剩只读的名字，不再有输入框（弹键盘会被挡住）"""
         _open_settings(mobile_page)
-        box = mobile_page.locator('.st-item[data-index="3"] input[data-role="label"]')
-        box.fill("发送")
-        # 直接派发 change：改完会重建列表，元素随即失效，不能再对它做 blur
-        mobile_page.evaluate(
-            "() => document.querySelector('.st-item[data-index=\"3\"] input[data-role=\"label\"]')"
-            ".dispatchEvent(new Event('change', {bubbles: true}))"
+        assert mobile_page.locator(".st-item input").count() == 0
+        assert mobile_page.locator('.st-item[data-index="3"] .st-name').text_content() == (
+            MOBILE_I18N["qa_enter"]
         )
 
+    def test_commit_strips_legacy_label(self, mobile_page):
+        """老配置里带着 label：手机端再改一次（比如删一个），上行只带 keys"""
+        _open_settings(mobile_page)
+        assert mobile_page.evaluate(
+            "() => appConfig.set('quickActions', [{keys: 'ctrl+y', label: '重做'},"
+            " {keys: 'enter', label: '发送'}])"
+        ) is None
+        mobile_page.click('.st-item[data-index="0"] .st-mini[data-role="del"]')
+
         cfg = _last_config(mobile_page, "mobile_quick_actions")
-        assert cfg["value"][3] == {"keys": "enter", "label": "发送"}
+        assert cfg["value"] == [{"keys": "enter"}]
 
     def test_toggle_clear_button_sends(self, mobile_page):
         _open_settings(mobile_page)

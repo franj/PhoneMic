@@ -5296,9 +5296,11 @@
         }
         return null;
     }
-    /** 按钮显示名：用户改过就用他的 `label`，没改过就从池子取语言包文案。 */
+    /**
+     * 按钮显示名：只认内置池的语言包文案（写死），不提供用户改名。
+     * 池子里查不到（非法/已退役的 keys）才退化成键名本身，至少让人知道这行是什么。
+     */
     function quickLabel(entry) {
-        if (entry && typeof entry.label === 'string' && entry.label.trim() !== '') return entry.label;
         const p = quickPoolEntry(entry && entry.keys);
         return p ? t(p.i18n) : ((entry && entry.keys) || '');
     }
@@ -5373,7 +5375,7 @@
      * 控件与键的对应：
      *   垃圾桶显隐   → mobile_show_clear_btn  (bool)
      *   快捷行显隐   → mobile_show_quick_bar  (bool)
-     *   按钮池增删   → mobile_quick_actions   ([{keys, label?}], 顺序即显示顺序)
+     *   按钮池增删   → mobile_quick_actions   ([{keys}], 顺序即显示顺序)（不提供改名，名字写死）
      *   发送方式     → mobile_send_mode       ("auto" | "manual")
      *   记录上限     → mobile_max_records     (5–50)
      *   重发确认     → mobile_resend_confirm  (bool, 默认 true)
@@ -5465,21 +5467,15 @@
             gap: 6px;
             margin-bottom: 6px;
         }
-        .settings-panel .st-item input[type="text"] {
+        .settings-panel .st-name {
             flex: 0 0 88px;
             width: 88px;
-            box-sizing: border-box;
-            padding: 7px 8px;
+            min-width: 0;
             font-size: 13px;
-            font-family: inherit;
             color: #333;
-            background: #fff;
-            border: 1px solid #e0e0e0;
-            border-radius: 8px;
-            outline: none;
-        }
-        .settings-panel .st-item input[type="text"]:focus {
-            border-color: #07c160;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
         .settings-panel .st-keys {
             flex: 1;
@@ -5611,10 +5607,10 @@
                     '<div class="st-title">' + escapeHtml(t('set_group_input')) + '</div>' +
                     '<label class="st-row"><span>' + escapeHtml(t('set_show_clear')) + '</span>' +
                         '<input type="checkbox" class="st-switch" data-key="mobile_show_clear_btn"></label>' +
-                    '<label class="st-row"><span>' + escapeHtml(t('set_show_quick')) + '</span>' +
-                        '<input type="checkbox" class="st-switch" data-key="mobile_show_quick_bar"></label>' +
                     '<label class="st-row"><span>' + escapeHtml(t('set_resend_confirm')) + '</span>' +
                         '<input type="checkbox" class="st-switch" data-key="mobile_resend_confirm"></label>' +
+                    '<label class="st-row"><span>' + escapeHtml(t('set_show_quick')) + '</span>' +
+                        '<input type="checkbox" class="st-switch" data-key="mobile_show_quick_bar"></label>' +
                 '</div>' +
                 '<div class="st-group">' +
                     '<div class="st-title"><span>' + escapeHtml(t('set_quick_title')) + '</span>' +
@@ -5666,7 +5662,8 @@
                 self._commitActions(list);
             });
 
-            // 已启用列表：改名 / 上移 / 下移 / 移除（事件委托，重绘后无需重绑）
+            // 已启用列表：上移 / 下移 / 移除（事件委托，重绘后无需重绑）。
+            // 没有「改名」——按钮名写死为内置池的语言包文案（输入框弹键盘会被挡住，不做这个口子）。
             const list = this.root.querySelector('[data-list]');
             list.addEventListener('click', function (e) {
                 const btn = e.target.closest('.st-mini');
@@ -5683,21 +5680,6 @@
                 } else {
                     return;
                 }
-                self._commitActions(items);
-            });
-            list.addEventListener('change', function (e) {
-                const input = e.target.closest('input[data-role="label"]');
-                if (!input) return;
-                const idx = Number(input.closest('.st-item').dataset.index);
-                const items = (appConfig.get('quickActions') || []).map(function (x) {
-                    return { keys: x.keys, label: x.label };
-                });
-                const text = input.value.replace(/\s+/g, ' ').trim().slice(0, 8);
-                if (!text) return;
-                const pool = quickPoolEntry(items[idx].keys);
-                // 改回池子默认名 → 直接删掉 label，让它重新跟语言包走
-                if (pool && text === t(pool.i18n)) delete items[idx].label;
-                else items[idx].label = text;
                 self._commitActions(items);
             });
 
@@ -5731,10 +5713,8 @@
 
         /** 一切用户手势的出口：先本地生效，再上行一帧 config。 */
         _commitActions(list) {
-            // 只留 keys / label 两个字段，避免把界面态的脏字段带上行
-            const clean = list.map(function (x) {
-                return x.label === undefined ? { keys: x.keys } : { keys: x.keys, label: x.label };
-            });
+            // 只留 keys，避免把界面态的脏字段带上行（显示名由手机端按 keys 查池子）
+            const clean = list.map(function (x) { return { keys: x.keys }; });
             appConfig.set('quickActions', clean);      // → 本面板重绘 + QuickBar 重绘
             this._send('mobile_quick_actions', clean);
         }
@@ -5757,11 +5737,8 @@
             q('[data-list]').innerHTML = list.length === 0
                 ? '<div class="st-empty">' + escapeHtml(t('set_quick_empty')) + '</div>'
                 : list.map(function (a, i) {
-                    const pool = quickPoolEntry(a.keys);
-                    const title = pool ? t(pool.i18n) : '';
                     return '<div class="st-item" data-index="' + i + '">' +
-                        '<input type="text" maxlength="8" data-role="label" value="' +
-                            escapeHtml(quickLabel(a)) + '" title="' + escapeHtml(title) + '">' +
+                        '<span class="st-name">' + escapeHtml(quickLabel(a)) + '</span>' +
                         '<span class="st-keys">' + escapeHtml(quickKeysText(a.keys)) + '</span>' +
                         '<button type="button" class="st-mini" data-role="up"' +
                             (i === 0 ? ' disabled' : '') + ' aria-label="' + escapeHtml(t('set_move_up')) + '">↑</button>' +

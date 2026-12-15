@@ -1207,14 +1207,16 @@ class TestUplinkConfig:
             assert isolated_settings.get("mobile_send_mode") == "manual"
 
     def test_quick_actions_roundtrip(self, secure_server, isolated_settings):
+        """只存 keys：显示名由手机端查内置池，历史 label 被剥掉后原样回落盘"""
         ws, phone = self._connected(secure_server)
         with ws:
             value = [{"keys": "ctrl+y"}, {"keys": "enter", "label": "发送"}]
             _uplink(ws, phone, "mobile_quick_actions", value)
 
+            expected = [{"keys": "ctrl+y"}, {"keys": "enter"}]
             echoed = phone.decrypt(ws.recv(timeout=2))["mobile_quick_actions"]
-            assert echoed == value
-            assert isolated_settings.get("mobile_quick_actions") == value
+            assert echoed == expected
+            assert isolated_settings.get("mobile_quick_actions") == expected
 
     def test_quick_actions_rejects_oversize(self, secure_server, isolated_settings):
         ws, phone = self._connected(secure_server)

@@ -18,7 +18,6 @@ from phonemic.utils.paths import get_config_dir
 MOBILE_MAX_RECORDS_MIN = 5
 MOBILE_MAX_RECORDS_MAX = 50
 QUICK_ACTION_MAX = 6          # 输入框下方一行最多放 6 个，多了按钮就挤成一条线
-QUICK_LABEL_MAX_CHARS = 8     # 按钮文字上限（6 个按钮时每个约 50px，再多就显示不全）
 
 # 手机端可写回的配置键 —— 白名单，不在表里的一律丢弃（见 api.py 的 config 上行分支）
 MOBILE_UPLINK_KEYS = (
@@ -34,9 +33,9 @@ MOBILE_UPLINK_KEYS = (
 def normalize_quick_actions(value: Any) -> Optional[list]:
     """校验并规范化快捷按钮列表，非法返回 None。
 
-    `label` 可省略：省略即「用内置池里的默认名」，由手机端按 `keys` 反查并翻译。
-    这样 settings.json 里不存任何语言相关的字面文案，换语言包后默认按钮名跟着变；
-    用户改过名的才落下 `label`，此后不再随语言包变化（改过的名字是他的东西）。
+    每项**只存 `keys`**：显示名由手机端按 `keys` 反查内置池并翻译，不提供改名
+    （设置页里那个输入框弹键盘会被挡住，干脆不做）。历史版本落过盘的 `label` 在这里
+    一律忽略，下次写盘即被清掉；旧手机页面再发 `label` 也只当没看见，不拒整条。
 
     返回新列表（不原地改入参），保证调用方拿到的就是能直接落盘的值。
     """
@@ -56,16 +55,7 @@ def normalize_quick_actions(value: Any) -> Optional[list]:
             return None
         if any(c not in "abcdefghijklmnopqrstuvwxyz0123456789+ ," for c in keys.lower()):
             return None
-        entry = {"keys": keys}
-        label = item.get("label")
-        if label is not None:
-            if not isinstance(label, str):
-                return None
-            label = label.strip()
-            if not label or len(label) > QUICK_LABEL_MAX_CHARS:
-                return None
-            entry["label"] = label
-        normalized.append(entry)
+        normalized.append({"keys": keys})
     return normalized
 
 
@@ -133,7 +123,7 @@ class SettingsManager(QObject):
             "mobile_show_quick_bar": False,       # 输入框下方的快捷按钮行是否显示（默认关闭，保持与旧版界面一致）
             "mobile_resend_confirm": True,        # 短按消息重发是否需要确认（默认需要，防误触）
             "mobile_quick_actions": [             # 快捷按钮行内容，顺序即显示顺序，最多 6 个
-                {"keys": "ctrl+a, delete"},       # 不写 label = 用内置默认名（清空）
+                {"keys": "ctrl+a, delete"},       # 清空（显示名由手机端按 keys 查内置池）
                 {"keys": "ctrl+z"},               # 撤销
                 {"keys": "shift+enter"},          # 换行
                 {"keys": "enter"},                # 确定
