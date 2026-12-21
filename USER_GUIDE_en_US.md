@@ -104,7 +104,7 @@ LAN mode needs the phone and the PC on the same network. If you want to reach yo
 ### Switching to Cloudflare mode
 
 1. In the main window menu, click **Network → Cloudflare**.
-2. The app starts the tunnel; the menu entries grey out while it switches. Give it a few seconds.
+2. The app starts the tunnel; the Cloudflare and Restart items grey out temporarily, while **LAN** stays selectable. To abort mid-switch, click **Network → LAN**: the app cancels the switch, stops `cloudflared`, and falls back right away.
 3. When it finishes, the window shows a new QR code.
 4. If `cloudflared` is missing or fails to start, the app falls back to LAN mode and tells you why.
 
@@ -118,6 +118,7 @@ LAN mode needs the phone and the PC on the same network. If you want to reach yo
 
 - **End-to-end encryption:** the tunnel already gives you HTTPS, and PhoneMic's end-to-end layer sits on top of it, so even Cloudflare's relay cannot read your messages (see [2.7](#27-encryption-and-authentication)).
 - **The domain changes:** every time Cloudflare mode starts you get a different domain, so you have to scan again. The app refreshes the QR code for you.
+- **Occasional rate limiting (429):** Cloudflare may temporarily rate-limit free quick tunnels when too many are requested in a short period. If switching fails several times in a row, the network's shared public IP (as with some broadband, company, or campus networks) has most likely requested too many tunnels recently. Wait a little and try again, switch to another network (such as a phone hotspot), or keep using LAN mode.
 - **Mainland China:** Cloudflare tunnels can be unreliable there. If it will not connect or is very slow, use LAN mode.
 - **Corporate networks:** if even a direct LAN connection is blocked, the network is tightly managed. A Cloudflare tunnel relays traffic over the internet and is encrypted (HTTPS plus end-to-end), but check whether your organisation allows outbound tunnels before using it.
 - **When the tunnel dies:** Cloudflare reclaims free temporary domains after a period without traffic, and then the phone cannot connect (DNS resolution fails). The status bar shows **Tunnel expired, please restart the service**; click **Network → Restart service** to build a new tunnel and get a new domain, then scan again.

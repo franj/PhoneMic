@@ -73,6 +73,14 @@ class TunnelManager:
         self._lock = threading.RLock()
         self._op_lock = threading.RLock()
         self._attempt = 0
+        # 切换请求序号：每次 switch_mode 自增，后发请求取代先前尚未完成的切换。
+        # 没有它时，CF 切换线程还没进 _op_lock、manager 仍停在 LAN，用户点回 LAN
+        # 会被「模式相同」直接吞掉，随后 CF 线程照样把隧道拉起来。
+        self._switch_seq = 0
+        # 最近一次请求的目标模式；非 None 表示这轮切换还在进行中。
+        # 它与 _mode 分开：_mode 是「当前已生效模式」，_pending_mode 是「用户想要
+        # 去的地方」，后者没落定前，同一目标也不能当成空操作。
+        self._pending_mode: Optional[TunnelMode] = None
         self._launch_count = 0
         self._attempt_cancel = threading.Event()
         self._retry_delays = tuple(retry_delays)
@@ -109,16 +117,27 @@ class TunnelManager:
         切换到指定模式。
         在后台线程执行，避免阻塞 UI 线程。
         返回 True 表示切换已启动，False 表示模式相同无需切换。
+
+        切换期间再次调用会**取代**尚未完成的切换（序号递增、旧代次作废）：
+        最典型的场景是切 Cloudflare 过程中用户点回局域网——旧 CF 线程发现序号
+        过期后自行退出，不会在局域网切完之后再把隧道拉起来。
         """
-        if mode == self._mode:
-            return True
+        with self._lock:
+            if mode == self._mode and self._pending_mode is None:
+                return True
+            self._pending_mode = mode
+            self._switch_seq += 1
+            seq = self._switch_seq
+            # 立刻作废旧尝试（重试线程看到取消信号即退出）；随后接管的目标线程
+            # 会重新 begin_attempt。
+            self._invalidate_attempt()
 
         def _run():
             try:
                 if mode == TunnelMode.CLOUDFLARE:
-                    self._switch_to_cloudflare()
+                    self._switch_to_cloudflare(seq)
                 else:
-                    self._switch_to_lan()
+                    self._switch_to_lan(seq)
             except Exception as e:
                 logger.exception(f"Mode switch error: {e}")
                 if self._on_error:
@@ -126,6 +145,19 @@ class TunnelManager:
 
         threading.Thread(target=_run, daemon=True).start()
         return True
+
+    def _is_switch_current(self, seq: Optional[int]) -> bool:
+        """``seq`` 是否仍是最新一次切换请求（None = 内部调用，不受序号约束）。"""
+        if seq is None:
+            return True
+        with self._lock:
+            return seq == self._switch_seq
+
+    def _clear_pending_mode(self, seq: Optional[int]) -> None:
+        """本轮切换落定后清掉待处理目标；只清自己那一轮，别把新请求抹掉。"""
+        with self._lock:
+            if seq is None or seq == self._switch_seq:
+                self._pending_mode = None
 
     def restart_service(self) -> None:
         """重启当前模式的服务（网络菜单「重启服务」）。
@@ -172,9 +204,18 @@ class TunnelManager:
 
     # ---- Cloudflare 模式 ----
 
-    def _switch_to_cloudflare(self) -> bool:
-        """切换到 Cloudflare 模式。"""
+    def _switch_to_cloudflare(self, seq: Optional[int] = None) -> bool:
+        """切换到 Cloudflare 模式。
+
+        ``seq`` 非 None 时是 switch_mode 发起的一轮可取消切换：每一步都复核序号，
+        被更晚的请求（典型是用户点回局域网）取代就立刻收手，既不启动 cloudflared，
+        也不发送过期的 mode_changed。
+        """
         with self._op_lock:
+            if not self._is_switch_current(seq):
+                logger.info("Skipping Cloudflare switch: superseded (seq=%s)", seq)
+                return False
+
             if not self._tunnel.is_available():
                 from phonemic.utils.i18n import I18n
                 msg = I18n.instance().tr("tunnel.binary_not_found")
@@ -183,13 +224,24 @@ class TunnelManager:
                 return False
 
             with self._lock:
+                if seq is not None and seq != self._switch_seq:
+                    logger.info("Skipping Cloudflare switch: superseded (seq=%s)", seq)
+                    return False
                 self._mode = TunnelMode.CLOUDFLARE
                 attempt, cancel = self._begin_attempt()
 
             restart_server("127.0.0.1", self._port, self._bridge)
+            # 重启服务端要花一两秒，这期间用户可能已经点回局域网：此时本次切换
+            # 作废，不能再发 CF 的 mode_changed，更不能去拉 cloudflared。
+            if not self._is_switch_current(seq):
+                logger.info(
+                    "Cloudflare switch superseded during server restart (seq=%s)", seq
+                )
+                return False
             if self._on_mode_changed:
                 self._on_mode_changed(TunnelMode.CLOUDFLARE)
             self._launch_tunnel(attempt, cancel)
+            self._clear_pending_mode(seq)
             return True
 
     def _begin_attempt(self) -> Tuple[int, threading.Event]:
@@ -404,8 +456,12 @@ class TunnelManager:
 
     # ---- 局域网模式 ----
 
-    def _switch_to_lan(self) -> bool:
+    def _switch_to_lan(self, seq: Optional[int] = None) -> bool:
         """切换到局域网模式。返回服务端是否成功搬回局域网。
+
+        ``seq`` 非 None 时先复核是否仍是最新请求；被更新的切换取代则直接让路。
+        无论是否带 seq，都会作废隧道尝试并杀掉 cloudflared（用户中途取消时这是
+        「立即停止切换」的落点）。
 
         **这里每一句都不能抛**：它既是用户手动切换的落点，也是自动回退的落点。
         早先 ``tunnel.stop()`` 抛 ``RuntimeError: cannot join current thread``
@@ -418,8 +474,12 @@ class TunnelManager:
         """
         with self._op_lock:
             with self._lock:
+                if seq is not None and seq != self._switch_seq:
+                    logger.info("Skipping LAN switch: superseded (seq=%s)", seq)
+                    return True
                 self._invalidate_attempt()
                 self._mode = TunnelMode.LAN
+                self._pending_mode = None
 
             self._keepalive.stop()
             try:

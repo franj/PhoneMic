@@ -479,21 +479,28 @@ class Dashboard(QMainWindow):
         self.act_auth_url_fragment.setChecked(eff == "url_fragment")
 
     def _set_busy(self, busy: bool) -> None:
-        """进入/退出「切换中·重启中」状态：期间禁止再次触发网络菜单的操作。
+        """进入/退出「切换中·重启中」状态：期间挡住重复触发，但**局域网始终可选**。
 
-        切换模式与重启服务共用一个状态位——一次网络动作没结束前再点任何一个，
-        都只会让服务端白重启一次，必须挡住。
+        切换模式与重启服务共用一个状态位——一次网络动作没结束前再点 Cloudflare
+        或重启，都只会让服务端白做一遍，必须挡住。
+        例外是局域网：切换去 Cloudflare 的过程中用户随时可以反悔，点「局域网」
+        会立刻取消本轮切换（旧线程按请求序号作废）、杀掉 cloudflared 并搬回局域网；
+        所以这里不禁用它，否则连「取消」的入口都没有。
         """
         self._switching = busy
-        self.act_lan.setEnabled(not busy)
+        self.act_lan.setEnabled(True)
         self.act_cf.setEnabled(not busy)
         self.act_restart_service.setEnabled(not busy)
 
     def _on_mode_clicked(self, target_mode: TunnelMode) -> None:
-        """点击模式切换菜单项。"""
+        """点击模式切换菜单项。
+
+        忙碌中只有「局域网」放行：切 Cloudflare 途中点它＝立即取消并回退。
+        其他项（再点 Cloudflare/重启）仍挡住，避免重复触发。
+        """
         if target_mode == self._mode:
             return
-        if self._switching:
+        if self._switching and target_mode != TunnelMode.LAN:
             self._sync_menu_checks()
             return
         self._set_busy(True)

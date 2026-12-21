@@ -55,7 +55,7 @@
     "auth_failed": "認證失敗",
     "auth_expected": "等待認證訊息",
     "start_failed": "cloudflared 啟動失敗，已回退到區域網路模式",
-    "rate_limited": "Cloudflare 暫時限流（短時間內建立了太多隧道），已回退到區域網路模式，請等十幾秒後再試",
+    "rate_limited": "Cloudflare 暫時限流（申請隧道過於頻繁，或該網路的出口 IP 被多人共用、近期申請過多）。已回退到區域網路模式，請等十幾秒再試；多次失敗可換個網路（如手機熱點）",
     "lan_restart_failed": "區域網路服務端重新啟動失敗（埠 {port} 可能被佔用），請點「重新啟動服務」或重新開啟程式。",
     "no_output": "沒有任何輸出",
     "crashed": "cloudflared 行程意外結束",

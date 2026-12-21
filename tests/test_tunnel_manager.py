@@ -608,3 +608,112 @@ class TestRestartService:
 
         on_error.assert_called_once_with("boom")
 
+
+
+class TestCancelSwitchDuringCloudflare:
+    """切 Cloudflare 途中点回局域网：旧切换必须作废，不能事后再把隧道拉起来。"""
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_lan_supersedes_cf_that_has_not_started(self, mock_restart):
+        """CF 切换线程还没拿到 _op_lock 时，manager._mode 仍是 LAN。
+
+        修复前 switch_mode(LAN) 会因「模式相同」直接返回，随后排队的 CF 线程照常
+        启动隧道——用户的取消等于没点。现在按请求序号取代，CF 线程自己退出。
+        """
+        manager = TunnelManager(
+            port=12000, bridge=MagicMock(), lan_ip="192.168.1.100",
+            retry_delays=(), max_attempts=1,
+        )
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        manager._tunnel = tunnel
+
+        done = threading.Event()
+        modes = []
+        def on_mode(mode):
+            modes.append(mode)
+            if mode == TunnelMode.LAN:
+                done.set()
+        manager.set_callbacks(on_mode_changed=on_mode)
+
+        with manager._op_lock:
+            manager.switch_mode(TunnelMode.CLOUDFLARE)
+            manager.switch_mode(TunnelMode.LAN)
+
+        assert done.wait(2.0)
+        time.sleep(0.1)
+        assert manager.mode == TunnelMode.LAN
+        tunnel.start.assert_not_called()
+        assert modes == [TunnelMode.LAN]
+        mock_restart.assert_called_once_with("192.168.1.100", 12000, manager._bridge)
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_lan_during_cf_server_restart_never_launches_tunnel(self, mock_restart):
+        """CF 切换卡在重启服务端时点局域网：CF 分支收手，局域网分支完成回退。"""
+        manager = TunnelManager(
+            port=12000, bridge=MagicMock(), lan_ip="192.168.1.100",
+            retry_delays=(), max_attempts=1,
+        )
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        manager._tunnel = tunnel
+
+        entered = threading.Event()
+        release = threading.Event()
+        def restart(ip, port, bridge):
+            if ip == "127.0.0.1":
+                entered.set()
+                assert release.wait(2.0)
+        mock_restart.side_effect = restart
+
+        done = threading.Event()
+        modes = []
+        def on_mode(mode):
+            modes.append(mode)
+            if mode == TunnelMode.LAN:
+                done.set()
+        manager.set_callbacks(on_mode_changed=on_mode)
+
+        manager.switch_mode(TunnelMode.CLOUDFLARE)
+        assert entered.wait(2.0)
+        manager.switch_mode(TunnelMode.LAN)
+        release.set()
+        try:
+            assert done.wait(2.0)
+        finally:
+            release.set()
+        time.sleep(0.1)
+
+        assert manager.mode == TunnelMode.LAN
+        tunnel.start.assert_not_called()
+        assert modes == [TunnelMode.LAN]
+        assert call("127.0.0.1", 12000, manager._bridge) in mock_restart.call_args_list
+        assert call("192.168.1.100", 12000, manager._bridge) in mock_restart.call_args_list
+        tunnel.stop.assert_called()
+
+    @patch("phonemic.tunnel.manager.restart_server")
+    def test_switch_back_to_lan_stops_running_tunnel(self, mock_restart):
+        """隧道已经起来后再点局域网：cloudflared 必须被停掉。"""
+        manager = TunnelManager(
+            port=12000, bridge=MagicMock(), lan_ip="192.168.1.100",
+            retry_delays=(), max_attempts=1,
+        )
+        tunnel = MagicMock()
+        tunnel.is_available.return_value = True
+        manager._tunnel = tunnel
+
+        started = threading.Event()
+        tunnel.start.side_effect = lambda port: started.set()
+        done = threading.Event()
+        manager.set_callbacks(
+            on_mode_changed=lambda m: done.set() if m == TunnelMode.LAN else None
+        )
+
+        manager.switch_mode(TunnelMode.CLOUDFLARE)
+        assert started.wait(2.0)
+        manager.switch_mode(TunnelMode.LAN)
+        assert done.wait(2.0)
+        time.sleep(0.1)
+
+        assert manager.mode == TunnelMode.LAN
+        tunnel.stop.assert_called()

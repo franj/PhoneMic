@@ -372,8 +372,11 @@ def main():
             dashboard.update_connection_status(False)
             tray.update_connection_status(False)
         elif event_type == "tunnel_url":
-            dashboard.update_tunnel_url(payload)
-            dashboard.on_switch_completed()
+            # 用户已在切换途中点回局域网时，旧 CF 尝试的 URL 可能还排在事件队列里：
+            # 此时界面已是 LAN，丢弃即可，不能拿它清掉忙碌态或显示 CF 地址。
+            if dashboard.get_mode() == TunnelMode.CLOUDFLARE:
+                dashboard.update_tunnel_url(payload)
+                dashboard.on_switch_completed()
         elif event_type == "tunnel_error":
             # 正文是「一句结论 + cloudflared 最后几行原样输出」，必须按纯文本显示：
             # QMessageBox 会嗅探富文本，而隧道失败恰恰可能把网关返回的 HTML 错误页

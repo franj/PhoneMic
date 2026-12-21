@@ -774,11 +774,25 @@ class TestRestartServiceMenu:
     def test_busy_while_switching_then_re_enabled(self, dashboard):
         dashboard._on_mode_clicked(TunnelMode.CLOUDFLARE)
         assert dashboard.act_restart_service.isEnabled() is False
-        assert dashboard.act_lan.isEnabled() is False
+        # 局域网始终可选：切换途中可随时取消并回退
+        assert dashboard.act_lan.isEnabled() is True
         assert dashboard.act_cf.isEnabled() is False
 
         dashboard.on_switch_completed()
         assert dashboard.act_restart_service.isEnabled() is True
+
+    def test_click_lan_while_switching_cancels(self, dashboard):
+        """切 Cloudflare 途中点局域网：立即向管理器发出回退请求。"""
+        cb = MagicMock()
+        dashboard.set_mode_switch_callback(cb)
+        dashboard._on_mode_clicked(TunnelMode.CLOUDFLARE)
+        cb.reset_mock()
+
+        assert dashboard.act_lan.isEnabled() is True
+        dashboard._on_mode_clicked(TunnelMode.LAN)
+
+        cb.assert_called_once_with(TunnelMode.LAN)
+        assert dashboard.get_mode() == TunnelMode.LAN
 
     def test_second_click_while_busy_is_ignored(self, dashboard):
         """忙碌中再点一次只会让服务端白重启，必须挡住。"""

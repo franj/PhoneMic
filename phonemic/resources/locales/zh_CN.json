@@ -55,7 +55,7 @@
     "auth_failed": "认证失败",
     "auth_expected": "等待认证消息",
     "start_failed": "cloudflared 启动失败，已回退到局域网模式",
-    "rate_limited": "Cloudflare 临时限流（短时间内创建了太多隧道），已回退到局域网模式，请等十几秒后再试",
+    "rate_limited": "Cloudflare 临时限流（申请隧道过于频繁，或该网络出口 IP 被多人共用、近期申请过多）。已回退到局域网模式，请等十几秒再试；多次失败可换个网络（如手机热点）",
     "lan_restart_failed": "局域网服务端重启失败（端口 {port} 可能被占用），请点「重启服务」或重新打开程序。",
     "no_output": "没有任何输出",
     "crashed": "cloudflared 进程意外退出",
