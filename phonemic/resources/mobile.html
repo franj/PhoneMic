@@ -984,6 +984,8 @@
             }
 
             this.debug = options.debug || false;
+            // 语音完成探测开关：false 时不挂探测用事件（键盘/选区），只保留失焦兜底
+            this.probeEnabled = options.probeEnabled !== false;
 
             // 允许忽略的残余首字符参数
             const prefixStr = options.ignorePrefixChars !== undefined ? options.ignorePrefixChars : "。. ";
@@ -1014,15 +1016,16 @@
         }
 
         init() {
-            const events = ['keydown', 'keyup', 'beforeinput', 'input', 'blur', 'focus'];
-            events.forEach(ev => this.element.addEventListener(ev, this._handleEvent));
-            document.addEventListener('selectionchange', this._handleEvent);
+            this._boundEvents = this.probeEnabled
+                ? ['keydown', 'keyup', 'beforeinput', 'input', 'blur', 'focus']
+                : ['blur', 'focus'];
+            this._boundEvents.forEach(ev => this.element.addEventListener(ev, this._handleEvent));
+            if (this.probeEnabled) document.addEventListener('selectionchange', this._handleEvent);
         }
 
         destroy() {
-            const events = ['keydown', 'keyup', 'beforeinput', 'input', 'blur', 'focus'];
-            events.forEach(ev => this.element.removeEventListener(ev, this._handleEvent));
-            document.removeEventListener('selectionchange', this._handleEvent);
+            (this._boundEvents || []).forEach(ev => this.element.removeEventListener(ev, this._handleEvent));
+            if (this.probeEnabled) document.removeEventListener('selectionchange', this._handleEvent);
             this._reset();
         }
 
@@ -1120,6 +1123,9 @@
                 this._reset();
                 return;
             }
+
+            // 探测关闭：只剩失焦兜底，不跑状态机
+            if (!this.probeEnabled) return;
 
             // 状态机
             switch (this.state) {
@@ -1248,6 +1254,8 @@
             
             // 检测是否为 iOS
             this.isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+            // 豆包语音完成探测开关（PC settings.json 的 mobile_ios_voice_probe），默认开
+            this.probeEnabled = appConfig.get('iosVoiceProbe') !== false;
             
             this._compStart = this._compStart.bind(this);
             this._compEnd = this._compEnd.bind(this);
@@ -1258,14 +1266,29 @@
 
         init() {
             if (this.isIOS) {
-                this.doubaoObserver = new DoubaoVoiceObserver(this.element,
-                    {keyupDeleteGap: {min: 500, max: 700}}
-                );
+                this._createDoubaoObserver();
                 this.element.addEventListener(DoubaoVoiceObserver.EVENT_COMPLETE, this._doubaoComplete);
             } else {
                 this.element.addEventListener('compositionstart', this._compStart);
                 this.element.addEventListener('compositionend', this._compEnd);
             }
+        }
+
+        _createDoubaoObserver() {
+            this.doubaoObserver = new DoubaoVoiceObserver(this.element, {
+                keyupDeleteGap: {min: 500, max: 700},
+                probeEnabled: this.probeEnabled
+            });
+        }
+
+        /** 开关切换即时生效：重建观察者（关闭时只留 blur 兜底，Android 上无关）。 */
+        setProbeEnabled(enabled) {
+            const next = enabled !== false;
+            if (this.probeEnabled === next) return;
+            this.probeEnabled = next;
+            if (!this.isIOS) return;
+            if (this.doubaoObserver) this.doubaoObserver.destroy();
+            this._createDoubaoObserver();
         }
 
         _compStart() {
@@ -1405,6 +1428,7 @@
         ],
         sendMode: 'auto',
         resendConfirm: true,
+        iosVoiceProbe: true,
     };
     const appConfig = new ConfigManager(DEFAULT_CONFIG);
 
@@ -2651,6 +2675,12 @@
             this.unifiedVoiceObserver = new UnifiedVoiceInputObserver(this.inputBox, (text, reason) => {
                 if (this.autoMode && this.wsClient.getConnected() && this.inputBox.value.trim() !== '') {
                     this.sendCurrentMessage(text);
+                }
+            });
+            // 语音探测开关：设置页或 PC 下发改了都即时生效
+            this.config.on('iosVoiceProbe', (v) => {
+                if (this.unifiedVoiceObserver) {
+                    this.unifiedVoiceObserver.setProbeEnabled(v !== false);
                 }
             });
 
@@ -5379,6 +5409,7 @@
      *   发送方式     → mobile_send_mode       ("auto" | "manual")
      *   记录上限     → mobile_max_records     (5–50)
      *   重发确认     → mobile_resend_confirm  (bool, 默认 true)
+     *   语音探测     → mobile_ios_voice_probe (bool, 默认 true；只关 FSM 探测，保留失焦兜底)
      */
     class SettingsPanel {
         static get STYLES() {
@@ -5588,7 +5619,7 @@
 
             // appConfig 是唯一渲染输入：本地手势改它、PC 下发也改它，这里只管跟着重绘
             const self = this;
-            ['showClearBtn', 'showQuickBar', 'quickActions', 'sendMode', 'maxHistory', 'resendConfirm']
+            ['showClearBtn', 'showQuickBar', 'quickActions', 'sendMode', 'maxHistory', 'resendConfirm', 'iosVoiceProbe']
                 .forEach(function (key) { appConfig.on(key, function () { self._syncFromConfig(); }); });
             this._syncFromConfig();
         }
@@ -5626,6 +5657,9 @@
                         '<button type="button" data-mode="auto">' + escapeHtml(t('set_send_auto')) + '</button>' +
                         '<button type="button" data-mode="manual">' + escapeHtml(t('set_send_manual')) + '</button>' +
                     '</div>' +
+                    '<label class="st-row"><span>' + escapeHtml(t('set_ios_voice_probe')) +
+                        '<span class="st-row-sub">' + escapeHtml(t('set_ios_voice_probe_sub')) + '</span></span>' +
+                        '<input type="checkbox" class="st-switch" data-key="mobile_ios_voice_probe"></label>' +
                 '</div>' +
                 '<div class="st-group">' +
                     '<div class="st-title"><span>' + escapeHtml(t('set_max_records')) + '</span>' +
@@ -5642,7 +5676,8 @@
             const SWITCH_MAP = {
                 mobile_show_clear_btn: 'showClearBtn',
                 mobile_show_quick_bar: 'showQuickBar',
-                mobile_resend_confirm: 'resendConfirm'
+                mobile_resend_confirm: 'resendConfirm',
+                mobile_ios_voice_probe: 'iosVoiceProbe'
             };
             this.root.querySelectorAll('.st-switch').forEach(function (el) {
                 el.addEventListener('change', function () {
@@ -5731,6 +5766,7 @@
             q('.st-switch[data-key="mobile_show_clear_btn"]').checked = !!appConfig.get('showClearBtn');
             q('.st-switch[data-key="mobile_show_quick_bar"]').checked = !!appConfig.get('showQuickBar');
             q('.st-switch[data-key="mobile_resend_confirm"]').checked = !!appConfig.get('resendConfirm');
+            q('.st-switch[data-key="mobile_ios_voice_probe"]').checked = appConfig.get('iosVoiceProbe') !== false;
 
             const list = appConfig.get('quickActions') || [];
             q('[data-count]').textContent = list.length + '/' + QUICK_ACTION_MAX;
@@ -5895,6 +5931,10 @@
             // 短按重发是否弹确认（默认需要确认）
             if (data.mobile_resend_confirm !== undefined) {
                 appConfig.set('resendConfirm', !!data.mobile_resend_confirm);
+            }
+            // 豆包语音完成探测（仅 iOS 生效，默认开；关闭只留失焦兜底）
+            if (data.mobile_ios_voice_probe !== undefined) {
+                appConfig.set('iosVoiceProbe', !!data.mobile_ios_voice_probe);
             }
             // 发送方式：PC 端「手机端设置」下发。空值=默认，不干预手机端当前选择
             if (data.mobile_send_mode !== undefined && data.mobile_send_mode !== '') {

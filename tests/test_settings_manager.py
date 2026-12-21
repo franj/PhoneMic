@@ -348,6 +348,7 @@ def test_mobile_quick_bar_defaults_to_off(mock_config_path, reset_singleton):
     sm = SettingsManager.instance()
     assert sm.get("mobile_show_quick_bar") is False
     assert sm.get("mobile_show_clear_btn") is True
+    assert sm.get("mobile_ios_voice_probe") is True
 
 
 def test_mobile_quick_bar_missing_key_merges_as_off(mock_config_path, reset_singleton):

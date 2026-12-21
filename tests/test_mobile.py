@@ -737,6 +737,35 @@ class TestSettingsPanel:
         ).is_checked()
 
 
+class TestIosVoiceProbe:
+    """iOS 豆包探测关闭时：不再监听键盘/选区，只保留 blur 失焦兜底发送。"""
+
+    def test_probe_off_keeps_blur_fallback(self, mobile_page):
+        result = mobile_page.evaluate("""
+            () => {
+                const el = document.createElement('textarea');
+                document.body.appendChild(el);
+                const got = [];
+                const inst = new DoubaoVoiceObserver(el, { probeEnabled: false });
+                inst.element.addEventListener(DoubaoVoiceObserver.EVENT_COMPLETE,
+                    (e) => got.push(e.detail.reason));
+                // 探测用事件不再触发完成
+                el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+                el.dispatchEvent(new Event('selectionchange'));
+                const beforeBlur = got.slice();
+                // 失焦兜底仍发送当前文本
+                el.value = 'hello';
+                el.dispatchEvent(new FocusEvent('blur'));
+                const reason = got[got.length - 1] || null;
+                inst.destroy();
+                el.remove();
+                return { beforeBlur, reason };
+            }
+        """)
+        assert result["beforeBlur"] == []
+        assert result["reason"] == "blur_fallback"
+
+
 class TestDisconnect:
     """非选择器路径的断连（首连失败、前台掉线）的界面表现：立刻显示 + 输入禁用。
 

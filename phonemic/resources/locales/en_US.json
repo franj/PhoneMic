@@ -239,6 +239,8 @@
     "set_show_clear": "Show \"clear draft\" button",
     "set_show_quick": "Show quick button row",
     "set_resend_confirm": "Ask before resending on tap",
+    "set_ios_voice_probe": "Doubao voice probe (iOS)",
+    "set_ios_voice_probe_sub": "When off, sends only when the input loses focus",
     "set_quick_title": "Quick buttons",
     "set_quick_add": "Tap to add to the end",
     "set_quick_hint": "Up to 6, order is how they appear",

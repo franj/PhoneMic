@@ -1123,6 +1123,7 @@ def isolated_settings(tmp_path):
         "mobile_show_clear_btn": True,
         "mobile_show_quick_bar": True,
         "mobile_quick_actions": [{"keys": "enter"}],
+        "mobile_ios_voice_probe": True,
     })
     try:
         yield sm
@@ -1159,9 +1160,19 @@ class TestUplinkConfig:
             assert inner["type"] == "config"
             for key in ("mobile_max_records", "mobile_send_mode",
                         "mobile_show_clear_btn", "mobile_show_quick_bar",
-                        "mobile_quick_actions", "max_frame_size"):
+                        "mobile_quick_actions", "mobile_ios_voice_probe",
+                        "max_frame_size"):
                 assert key in inner, f"首帧缺少配置键: {key}"
             assert isinstance(inner["mobile_quick_actions"], list)
+
+    def test_ios_voice_probe_uplink_roundtrip(self, secure_server, isolated_settings):
+        ws, phone = self._connected(secure_server)
+        with ws:
+            _uplink(ws, phone, "mobile_ios_voice_probe", False)
+            inner = phone.decrypt(ws.recv(timeout=2))
+            assert inner["type"] == "config"
+            assert inner["mobile_ios_voice_probe"] is False
+            assert isolated_settings.get("mobile_ios_voice_probe") is False
 
     def test_accepts_value_and_echoes_exactly_once(self, secure_server, isolated_settings):
         """落盘 + 由 connect_changed 热推回一帧（不能再补第二帧）"""
