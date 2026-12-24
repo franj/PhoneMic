@@ -2,7 +2,7 @@
 r"""
 开机自启动管理模块（Windows 注册表）
 使用 Windows 注册表 HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run
-非 Windows 平台空实现
+Linux 桌面使用 XDG Autostart
 """
 
 import sys
@@ -47,6 +47,9 @@ def is_auto_start_enabled() -> bool:
     注册表项存在时，进一步校验其中记录的可执行路径是否仍然存在，
     避免开发/打包环境切换或项目移动后误报为"已启用"。
     """
+    if sys.platform == "linux":
+        from phonemic.utils.linux_desktop import is_enabled
+        return is_enabled()
     if sys.platform != "win32" or winreg is None:
         return False
     try:
@@ -86,6 +89,13 @@ def set_auto_start_enabled(enabled: bool, silent: bool = False) -> None:
     :param silent: 启用时是否以静默模式启动（追加 --silent 参数）。
                    仅当 enabled=True 时有效。
     """
+    if sys.platform == "linux":
+        from phonemic.utils.linux_desktop import set_enabled
+        try:
+            set_enabled(enabled, silent)
+        except OSError as e:
+            print(f"Failed to set auto-start: {e}")
+        return
     if sys.platform != "win32" or winreg is None:
         return
 

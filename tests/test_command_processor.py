@@ -416,10 +416,11 @@ def test_execute_command_with_cwd_custom_cwd(mock_get_workdir, mock_popen):
     """验证 {cwd:"D:\\temp"} 会设置 cwd 且 token 被移除"""
     mock_get_workdir.return_value = "C:\\fake\\default"
 
+    cwd = "D:\\temp" if os.name == "nt" else "/tmp"
     cmd = VoiceCommand(
         id="cwd1", name="", matchType="prefix", matchPattern="",
         actionType="exec",
-        actionParams='{cwd:"D:\\temp"} python script.py arg',
+        actionParams=f'{{cwd:"{cwd}"}} python script.py arg',
         enabled=True
     )
     execute_command(cmd, all_text="", prefix="", content="")
@@ -428,7 +429,7 @@ def test_execute_command_with_cwd_custom_cwd(mock_get_workdir, mock_popen):
     # 验证 token 被移除，实际命令参数为 ['python', 'script.py', 'arg']
     assert args[0] == ['python', 'script.py', 'arg']
     # 验证 cwd 被设置为自定义路径
-    assert kwargs.get("cwd") == "D:\\temp"
+    assert kwargs.get("cwd") == cwd
     # 验证默认工作目录没有被调用（因为自定义优先）
     mock_get_workdir.assert_not_called()
 
@@ -436,31 +437,33 @@ def test_execute_command_with_cwd_custom_cwd(mock_get_workdir, mock_popen):
 @patch("phonemic.utils.command_processor.subprocess.Popen")
 def test_execute_command_with_cwd_quoted_with_spaces(mock_popen):
     """验证带空格的路径（用引号包围）被正确解析"""
+    cwd = "C:\\Program Files\\MyApp" if os.name == "nt" else "/opt/My App"
     cmd = VoiceCommand(
         id="cwd2", name="", matchType="prefix", matchPattern="",
         actionType="exec",
-        actionParams='{cwd:"C:\\Program Files\\MyApp"} python script.py',
+        actionParams=f'{{cwd:"{cwd}"}} python script.py',
         enabled=True
     )
     execute_command(cmd, all_text="", prefix="", content="")
     args, kwargs = mock_popen.call_args
     assert args[0] == ['python', 'script.py']
-    assert kwargs.get("cwd") == "C:\\Program Files\\MyApp"
+    assert kwargs.get("cwd") == cwd
 
 
 @patch("phonemic.utils.command_processor.subprocess.Popen")
 def test_execute_command_with_cwd_no_quotes(mock_popen):
     """验证无引号且无空格的路径"""
+    cwd = "D:\\data" if os.name == "nt" else "/var/data"
     cmd = VoiceCommand(
         id="cwd3", name="", matchType="prefix", matchPattern="",
         actionType="exec",
-        actionParams='{cwd:D:\\data} python script.py',
+        actionParams=f'{{cwd:{cwd}}} python script.py',
         enabled=True
     )
     execute_command(cmd, all_text="", prefix="", content="")
     args, kwargs = mock_popen.call_args
     assert args[0] == ['python', 'script.py']
-    assert kwargs.get("cwd") == "D:\\data"
+    assert kwargs.get("cwd") == cwd
 
 
 @patch("phonemic.utils.command_processor.subprocess.Popen")
