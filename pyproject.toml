@@ -8,9 +8,11 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "pywin32>=311,<312",
+    "pywin32>=311,<312; sys_platform == 'win32'",
     "pyperclip>=1.11.0,<2.0.0",
-    "pyautogui>=0.9.54,<0.10.0",
+    "pyautogui>=0.9.54,<0.10.0; sys_platform == 'win32'",
+    "jeepney>=0.9,<1; sys_platform == 'linux'",
+    "python-xlib>=0.33,<1; sys_platform == 'linux'",
     "netifaces>=0.11.0,<0.12.0",
     "psutil>=7.2.2,<8.0.0",
     "pyside6>=6.11.1,<7.0.0",

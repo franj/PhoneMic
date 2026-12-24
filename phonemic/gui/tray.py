@@ -1,12 +1,16 @@
 import logging
 import os
+import sys
 
-import win32api
-import win32gui
-import win32process
+if sys.platform == "win32":
+    import win32api
+    import win32gui
+    import win32process
+
+from phonemic.gui.input_menu import add_input_actions
 from PySide6.QtWidgets import QSystemTrayIcon, QMenu, QApplication
-from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QAction, QActionGroup
-from PySide6.QtCore import QObject, Slot, Qt
+from PySide6.QtGui import QIcon, QPixmap, QPainter, QColor, QDesktopServices
+from PySide6.QtCore import QObject, Slot, Qt, QUrl
 from phonemic.gui.dashboard import Dashboard
 from phonemic.gui.settings_dialog import SettingsDialog
 from phonemic.gui.commands_dialog import CommandsDialog
@@ -36,6 +40,8 @@ def _bring_to_front(widget) -> None:
     widget.raise_()
     widget.activateWindow()
 
+    if sys.platform != "win32":
+        return
     hwnd = int(widget.winId())
     fg = win32gui.GetForegroundWindow()
     fg_thread = win32process.GetWindowThreadProcessId(fg)[0] if fg else 0
@@ -190,12 +196,9 @@ class SystemTray(QObject):
 
     def _sync_input_checks(self) -> None:
         """根据当前配置同步上屏方式菜单的勾选状态。"""
-        if not hasattr(self, "_act_input_paste"):
-            return
-        mode = self.sm.get("text_input_mode", "paste")
-        self._act_input_paste.setChecked(mode == "paste")
-        self._act_input_type.setChecked(mode == "type")
-        self._act_input_direct.setChecked(mode == "direct")
+        if hasattr(self, "input_actions"):
+            mode = self.sm.get("text_input_mode", "paste")
+            self.input_actions.get(mode, self.input_actions["paste"]).setChecked(True)
 
     def _create_tray_menu(self):
         menu = QMenu()
@@ -209,29 +212,7 @@ class SystemTray(QObject):
         menu.addAction(self.i18n.tr("dashboard.menu_dictionary")).triggered.connect(self._open_dictionary_dialog)
         menu.addSeparator()
 
-        # 上屏方式（三选一），与主界面菜单保持一致。
-        # 与主界面「网络」菜单一致：用互斥组，Qt 会画成单选圆点。
-        self._input_group = QActionGroup(menu)
-        self._input_group.setExclusive(True)
-
-        self._act_input_paste = QAction(self.i18n.tr("dashboard.input_clipboard"), menu)
-        self._act_input_paste.setCheckable(True)
-        self._act_input_paste.triggered.connect(lambda: self._set_input_mode("paste"))
-        self._input_group.addAction(self._act_input_paste)
-        menu.addAction(self._act_input_paste)
-
-        self._act_input_type = QAction(self.i18n.tr("dashboard.input_type"), menu)
-        self._act_input_type.setCheckable(True)
-        self._act_input_type.triggered.connect(lambda: self._set_input_mode("type"))
-        self._input_group.addAction(self._act_input_type)
-        menu.addAction(self._act_input_type)
-
-        self._act_input_direct = QAction(self.i18n.tr("dashboard.input_direct"), menu)
-        self._act_input_direct.setCheckable(True)
-        self._act_input_direct.triggered.connect(lambda: self._set_input_mode("direct"))
-        self._act_input_direct.setToolTip(self.i18n.tr("settings.input_mode_tooltip"))
-        self._input_group.addAction(self._act_input_direct)
-        menu.addAction(self._act_input_direct)
+        self.input_actions = add_input_actions(menu, self._set_input_mode)
 
         menu.addSeparator()
         menu.addAction(self.i18n.tr("tray.menu_about")).triggered.connect(self.dashboard.show_about)
@@ -283,6 +264,6 @@ class SystemTray(QObject):
         """点击托盘通知：若是文件通知则打开文件所在目录。"""
         if self._last_file_dir and os.path.isdir(self._last_file_dir):
             try:
-                os.startfile(self._last_file_dir)  # Windows 资源管理器打开
+                QDesktopServices.openUrl(QUrl.fromLocalFile(self._last_file_dir))
             except Exception as e:
                 logger.exception(f"打开文件目录失败: {e}")

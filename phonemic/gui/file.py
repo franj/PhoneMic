@@ -160,7 +160,7 @@ class FileReceiver:
             return None, f"已有传输在进行中（id={next(iter(self._sessions))}），v1 仅支持单文件"
 
         # 剥离路径分隔符，只取文件名末段
-        name = Path(str(frame['name']).strip()).name
+        name = Path(str(frame['name']).strip().replace("\\", "/")).name
         if not name or name in ('.', '..'):
             return None, f"文件名非法: {frame['name']!r}"
 

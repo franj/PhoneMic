@@ -10,9 +10,14 @@ from unittest.mock import MagicMock
 from phonemic.utils import startup
 
 
+@pytest.fixture(autouse=True)
+def windows_registry(mocker):
+    mocker.patch("sys.platform", "win32")
+
+
 def test_is_auto_start_enabled_non_windows(mocker):
     """非 Windows 平台，返回 False"""
-    mocker.patch('sys.platform', 'linux')
+    mocker.patch('sys.platform', 'darwin')
     assert startup.is_auto_start_enabled() is False
 
 

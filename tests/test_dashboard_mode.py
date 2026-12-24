@@ -2,6 +2,7 @@
 Dashboard 模式切换 UI 单元测试。
 """
 
+import sys
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -9,6 +10,8 @@ import pytest
 from phonemic.gui.dashboard import Dashboard
 from phonemic.tunnel.mode import TunnelMode
 from phonemic.utils.settings_manager import SettingsManager
+
+SECOND, THIRD = ("terminal", "copy") if sys.platform == "linux" else ("type", "direct")
 
 
 @pytest.fixture
@@ -101,9 +104,9 @@ class TestInputModeMenu:
     """「上屏方式」菜单：剪贴板 / 模拟键盘 / 直接输入 三选一，与偏好设置面板等价。"""
 
     def test_default_is_paste(self, dashboard):
-        assert dashboard.act_input_paste.isChecked() is True
-        assert dashboard.act_input_type.isChecked() is False
-        assert dashboard.act_input_direct.isChecked() is False
+        assert dashboard.input_actions["paste"].isChecked() is True
+        assert dashboard.input_actions[SECOND].isChecked() is False
+        assert dashboard.input_actions[THIRD].isChecked() is False
 
     def test_menu_title_present(self, dashboard):
         titles = [a.text() for a in dashboard.menuBar().actions()]
@@ -115,77 +118,77 @@ class TestInputModeMenu:
             titles.index(dashboard.i18n.tr("dashboard.menu_network")) + 1
 
     def test_clicking_type_persists_config(self, dashboard):
-        dashboard._on_input_mode_clicked("type")
-        assert dashboard.sm.get("text_input_mode") == "type"
-        assert dashboard.act_input_type.isChecked() is True
-        assert dashboard.act_input_paste.isChecked() is False
+        dashboard._on_input_mode_clicked(SECOND)
+        assert dashboard.sm.get("text_input_mode") == SECOND
+        assert dashboard.input_actions[SECOND].isChecked() is True
+        assert dashboard.input_actions["paste"].isChecked() is False
 
     def test_clicking_paste_back(self, dashboard):
-        dashboard._on_input_mode_clicked("type")
+        dashboard._on_input_mode_clicked(SECOND)
         dashboard._on_input_mode_clicked("paste")
         assert dashboard.sm.get("text_input_mode") == "paste"
-        assert dashboard.act_input_paste.isChecked() is True
-        assert dashboard.act_input_type.isChecked() is False
+        assert dashboard.input_actions["paste"].isChecked() is True
+        assert dashboard.input_actions[SECOND].isChecked() is False
 
     def test_triggering_action_switches(self, dashboard):
         """直接触发菜单项（等价于用户点击）也能切到模拟键盘。"""
-        dashboard.act_input_type.trigger()
-        assert dashboard.sm.get("text_input_mode") == "type"
-        assert dashboard.act_input_type.isChecked() is True
+        dashboard.input_actions[SECOND].trigger()
+        assert dashboard.sm.get("text_input_mode") == SECOND
+        assert dashboard.input_actions[SECOND].isChecked() is True
 
     def test_external_change_syncs_checks(self, dashboard):
         """偏好设置 / 托盘菜单改动配置后，主界面菜单勾选应同步。"""
-        dashboard.sm.set("text_input_mode", "type")
-        assert dashboard.act_input_type.isChecked() is True
-        assert dashboard.act_input_paste.isChecked() is False
+        dashboard.sm.set("text_input_mode", SECOND)
+        assert dashboard.input_actions[SECOND].isChecked() is True
+        assert dashboard.input_actions["paste"].isChecked() is False
 
     def test_uses_exclusive_group_like_network_menu(self, dashboard):
         """与「网络」菜单外观统一：用互斥组（Qt 画成单选圆点）。"""
-        group = dashboard.act_input_paste.actionGroup()
+        group = dashboard.input_actions["paste"].actionGroup()
         assert group is not None
         assert group.isExclusive() is True
-        assert dashboard.act_input_type.actionGroup() is group
+        assert dashboard.input_actions[SECOND].actionGroup() is group
         assert len(group.actions()) == 3
 
     def test_reclicking_selected_item_keeps_checked(self, dashboard):
         """互斥组：重复点击已选中项不会被取消勾选。"""
-        dashboard.act_input_paste.trigger()
-        assert dashboard.act_input_paste.isChecked() is True
-        assert dashboard.act_input_type.isChecked() is False
+        dashboard.input_actions["paste"].trigger()
+        assert dashboard.input_actions["paste"].isChecked() is True
+        assert dashboard.input_actions[SECOND].isChecked() is False
 
 
 class TestDirectInputMenu:
     """第三项「模拟键盘（直接输入）」与其它两项互斥且同样即时生效。"""
 
     def test_clicking_direct_persists_config(self, dashboard):
-        dashboard._on_input_mode_clicked("direct")
-        assert dashboard.sm.get("text_input_mode") == "direct"
-        assert dashboard.act_input_direct.isChecked() is True
-        assert dashboard.act_input_paste.isChecked() is False
-        assert dashboard.act_input_type.isChecked() is False
+        dashboard._on_input_mode_clicked(THIRD)
+        assert dashboard.sm.get("text_input_mode") == THIRD
+        assert dashboard.input_actions[THIRD].isChecked() is True
+        assert dashboard.input_actions["paste"].isChecked() is False
+        assert dashboard.input_actions[SECOND].isChecked() is False
 
     def test_triggering_action_switches(self, dashboard):
-        dashboard.act_input_direct.trigger()
-        assert dashboard.sm.get("text_input_mode") == "direct"
-        assert dashboard.act_input_direct.isChecked() is True
+        dashboard.input_actions[THIRD].trigger()
+        assert dashboard.sm.get("text_input_mode") == THIRD
+        assert dashboard.input_actions[THIRD].isChecked() is True
 
     def test_switching_back_to_paste(self, dashboard):
-        dashboard._on_input_mode_clicked("direct")
+        dashboard._on_input_mode_clicked(THIRD)
         dashboard._on_input_mode_clicked("paste")
         assert dashboard.sm.get("text_input_mode") == "paste"
-        assert dashboard.act_input_paste.isChecked() is True
-        assert dashboard.act_input_direct.isChecked() is False
+        assert dashboard.input_actions["paste"].isChecked() is True
+        assert dashboard.input_actions[THIRD].isChecked() is False
 
     def test_external_change_syncs_checks(self, dashboard):
         """偏好设置 / 托盘菜单改动配置后，主界面菜单勾选应同步。"""
-        dashboard.sm.set("text_input_mode", "direct")
-        assert dashboard.act_input_direct.isChecked() is True
-        assert dashboard.act_input_type.isChecked() is False
-        assert dashboard.act_input_paste.isChecked() is False
+        dashboard.sm.set("text_input_mode", THIRD)
+        assert dashboard.input_actions[THIRD].isChecked() is True
+        assert dashboard.input_actions[SECOND].isChecked() is False
+        assert dashboard.input_actions["paste"].isChecked() is False
 
     def test_in_same_exclusive_group(self, dashboard):
-        assert dashboard.act_input_direct.actionGroup() is \
-            dashboard.act_input_paste.actionGroup()
+        assert dashboard.input_actions[THIRD].actionGroup() is \
+            dashboard.input_actions["paste"].actionGroup()
 
 
 class TestTunnelUrlUpdate:

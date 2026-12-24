@@ -94,6 +94,12 @@
     下载安装，也可使用 PhoneMic 内嵌版本（如有）。cloudflared 及其
     许可证文件请见 https://github.com/cloudflare/cloudflared/blob/master/LICENSE
 
+Ubuntu 版额外依赖
+    Jeepney (MIT) — https://gitlab.com/takluyver/jeepney
+    python-xlib (LGPL v2+) — https://github.com/python-xlib/python-xlib
+    six (MIT) — https://github.com/benjaminp/six
+    uvloop — https://github.com/MagicStack/uvloop
+
 --------------------------------------------------------------------
 关于 LGPL 协议的补充说明：
 
