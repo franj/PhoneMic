@@ -29,14 +29,30 @@
 - **端到端加密** — 密钥只在手机和电脑两端，0.6.1 起所有模式一律加密（[加密与认证](USER_GUIDE.md#27-加密与认证)）
 - **互联网访问** — Cloudflare 隧道模式，手机和电脑不在同一网络也能用（[隧道模式](USER_GUIDE.md#26-互联网访问cloudflare-隧道模式)）
 
-## 快速开始
+## Ubuntu 桌面版
+
+在包含 `install-ubuntu.sh` 的源码目录中运行以下命令。请先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，并将源码放在准备长期保留的目录。脚本用 uv 管理 Python 3.13 和依赖，只为当前用户添加应用菜单入口。
+
+```bash
+sudo apt install build-essential libxcb-cursor0 libxkbcommon-x11-0 xwayland
+./install-ubuntu.sh
+```
+
+在应用菜单搜索 **PhoneMic**，也可以在源码目录执行 `.venv/bin/app`。选择手机所在的局域网，扫码并核对配对码。手机输入法负责语音识别，电脑收到的是文字。
+
+- **Wayland** 下，手机连接后会向桌面申请键盘和鼠标控制权限。允许后再将光标放到目标输入框。拒绝或撤销权限时，请手动粘贴。重新连接手机可重新申请。默认通过 XWayland 处理后台剪贴板，纯 Wayland 环境可能限制后台复制。
+- **X11** 下使用 XTest，无需额外启动输入服务。缺少系统托盘时，关闭主窗口会退出程序。
+- 在 **上屏方式** 里选择普通粘贴（Ctrl+V）、终端粘贴（Ctrl+Shift+V）或仅复制。最新文字会留在剪贴板。识别中使用悬浮预览，Windows 的逐字模拟输入和实时改写在 Ubuntu 上不可用。
+- 偏好设置中的登录自启动默认关闭。卸载时先关闭自启动并退出，再删除 `~/.local/share/applications/phonemic.desktop`。若设置了 `XDG_DATA_HOME`，请使用安装脚本输出的路径。个人配置默认保存在 `~/.local/share/PhoneMic/config/`。
+
+## Windows 快速开始
 
 1. 从 [GitHub Releases](https://github.com/franj/PhoneMic/releases) 或 [Gitee Releases](https://gitee.com/franj/PhoneMic/releases) 下载安装包并安装。提供标准版（`PhoneMic_Setup_...exe`）和内嵌版（`PhoneMic_Setup_bundled_...exe`，自带 cloudflared）。
 2. 启动 PhoneMic；检测到多个 IP 时，选手机所在网络的那个。
 3. 手机扫描主界面二维码，页面显示「已连接」即可开始说话。
 4. 输入框为空时点右下角的加号可展开控制面板，其余功能在手机页面上自行探索。
 
-## 从源码运行
+## Windows 从源码运行
 
 需要 [uv](https://docs.astral.sh/uv/getting-started/installation/)：
 
@@ -94,14 +110,30 @@ No microphone on your PC, or a poor built-in one? PhoneMic lets your phone do th
 - **End-to-end encrypted** — keys exist only on the phone and the PC; always on since 0.6.1 ([encryption](USER_GUIDE_en_US.md#27-encryption-and-authentication))
 - **Works over the internet** — Cloudflare tunnel mode when phone and PC aren't on the same network ([tunnel mode](USER_GUIDE_en_US.md#26-internet-access-cloudflare-tunnel-mode))
 
-### Quick start
+### Ubuntu desktop
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and run these commands from the source directory containing `install-ubuntu.sh`. Keep the directory in place. The launcher uses its Python 3.13 virtual environment.
+
+```bash
+sudo apt install build-essential libxcb-cursor0 libxkbcommon-x11-0 xwayland
+./install-ubuntu.sh
+```
+
+Open **PhoneMic** from the applications menu or run `.venv/bin/app`. Select the LAN shared with your phone, scan the QR code and confirm the pairing code.
+
+- Wayland requests keyboard and pointer permission through the [Remote Desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) after pairing. Focus the target after granting access. If access is denied or revoked, paste manually. Reconnect to request access again. PhoneMic prefers XWayland for background clipboard access. Native Wayland may restrict copying in the background.
+- X11 uses XTest. On desktops without a tray, closing the main window exits the app.
+- Under **Text Insertion**, select Paste (Ctrl+V), Terminal (Ctrl+Shift+V) or Copy only. The last text stays on the clipboard. Ubuntu uses the floating preview. Simulated typing and live editing are Windows-only.
+- Login autostart is opt-in. To remove the launcher, disable autostart, quit and remove the desktop file printed by the installer.
+
+### Windows quick start
 
 1. Download and run an installer from [GitHub Releases](https://github.com/franj/PhoneMic/releases) or [Gitee Releases](https://gitee.com/franj/PhoneMic/releases). Two builds: standard (`PhoneMic_Setup_...exe`) and bundled (`PhoneMic_Setup_bundled_...exe`, ships cloudflared).
 2. Launch PhoneMic. If several IPs are detected, pick the one on your phone's network.
 3. Scan the QR code on the main window. When the phone shows "已连接" (connected), start talking.
 4. When the input box is empty, tap the **+** button at the bottom right to open the control panel; everything else is discoverable on the phone page.
 
-### Running from source
+### Running from source on Windows
 
 Requires [uv](https://docs.astral.sh/uv/getting-started/installation/):
 

@@ -1,5 +1,6 @@
 """
-上屏逻辑：把文本送到当前光标位置，三种方式可选——
+Linux 由 linux_input 处理普通粘贴、终端粘贴和仅复制。
+Windows 上屏逻辑：把文本送到当前光标位置，三种方式可选——
 - 剪贴板粘贴：写剪贴板 + 模拟 Ctrl+V，随后恢复原剪贴板内容；
 - 模拟键盘输入：Win32 SendInput 逐字符注入，不碰剪贴板，
   适用于终端 / SSH 客户端 / vim 等 Ctrl+V 不生效的场景；
@@ -9,11 +10,18 @@
 同时提供按键序列执行功能（支持逗号分隔多个组合）。
 """
 import logging
+import sys
 import time
-from typing import Optional, Tuple, List
+from typing import Optional, Tuple
 
-import pyautogui
 import pyperclip
+
+IS_LINUX = sys.platform == "linux"
+if IS_LINUX:
+    from phonemic.gui.linux_input import desktop as pyautogui, KEYBOARD_KEYS
+else:
+    import pyautogui
+    KEYBOARD_KEYS = pyautogui.KEYBOARD_KEYS
 
 from phonemic.gui import direct_input, text_input
 
@@ -23,7 +31,9 @@ logger = logging.getLogger(__name__)
 INPUT_MODE_PASTE = "paste"     # 剪贴板 + Ctrl+V
 INPUT_MODE_TYPE = "type"       # 模拟键盘逐字符输入（只在识别结束时上屏）
 INPUT_MODE_DIRECT = "direct"   # 模拟键盘 + 识别过程中直接输入（边说边出字）
-VALID_INPUT_MODES = (INPUT_MODE_PASTE, INPUT_MODE_TYPE, INPUT_MODE_DIRECT)
+WINDOWS_INPUT_MODES = (INPUT_MODE_PASTE, INPUT_MODE_TYPE, INPUT_MODE_DIRECT)
+LINUX_INPUT_MODES = (INPUT_MODE_PASTE, "terminal", "copy")
+VALID_INPUT_MODES = LINUX_INPUT_MODES if IS_LINUX else WINDOWS_INPUT_MODES
 DEFAULT_INPUT_MODE = INPUT_MODE_PASTE
 
 # 显式指定时优先于配置文件，供命令行/测试覆盖
@@ -135,6 +145,10 @@ def flash_insert_via_clipboard(text: str) -> None:
         logger.warning("flash_insert_via_clipboard called with empty text, doing nothing")
         return
 
+    if IS_LINUX:
+        pyautogui.insert(text, get_input_mode())
+        return
+
     original_clipboard = None
     try:
         original_clipboard = pyperclip.paste()
@@ -163,8 +177,8 @@ def flash_insert_via_clipboard(text: str) -> None:
             logger.warning("No original clipboard to restore")
 
 # ---------- 按键序列执行（新增功能） ----------
-# 可用键名集合（来自 pyautogui）
-VALID_KEYS = set(pyautogui.KEYBOARD_KEYS)
+# 当前平台支持的键名
+VALID_KEYS = set(KEYBOARD_KEYS)
 MODIFIERS = {'ctrl', 'shift', 'alt', 'win'}
 
 def _validate_single_combination(keys: str) -> Tuple[bool, str]:
@@ -176,7 +190,7 @@ def _validate_single_combination(keys: str) -> Tuple[bool, str]:
     for part in parts:
         if part not in VALID_KEYS:
             if part not in MODIFIERS or len(parts) == 1:
-                return False, f"未知键名: '{part}'，请使用 pyautogui 支持的键名"
+                return False, f"未知键名: '{part}'，请使用当前平台支持的键名"
     return True, ""
 
 def validate_key_sequence(keys_sequence: str) -> Tuple[bool, str]:
@@ -240,11 +254,13 @@ def send_keys(keys_sequence: str) -> None:
             time.sleep(0.05)
 
 # ---------- 备用粘贴方案（保留原样） ----------
-import win32con
-import win32gui
 
 def flash_insert_via_paste_message(text: str):
     """使用 WM_PASTE 消息的备用粘贴方法"""
+    if IS_LINUX:
+        return flash_insert_via_clipboard(text)
+    import win32con
+    import win32gui
     original = pyperclip.paste()
     pyperclip.copy(text)
     try:

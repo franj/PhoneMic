@@ -6,14 +6,17 @@
 
 import pytest
 import pyperclip
-import pyautogui
 from phonemic.gui import keyboard
+from phonemic.gui.keyboard import pyautogui
 from phonemic.gui.keyboard import flash_insert
 
 
 @pytest.fixture(autouse=True)
-def force_paste_mode():
+def force_paste_mode(monkeypatch):
     """本文件的 flash_insert 用例针对剪贴板路径，固定上屏方式避免受配置/前台窗口影响"""
+    # Exercise the Windows clipboard implementation with mocked IO on every OS.
+    monkeypatch.setattr(keyboard, "IS_LINUX", False)
+    monkeypatch.setattr(keyboard, "VALID_INPUT_MODES", keyboard.WINDOWS_INPUT_MODES)
     keyboard.set_input_mode_override("paste")
     yield
     keyboard.set_input_mode_override(None)
@@ -122,7 +125,6 @@ class TestFlashInsert:
 
 import pytest
 from unittest.mock import patch, MagicMock
-import pyautogui
 import time
 
 from phonemic.gui.keyboard import validate_key_combination, send_keys, flash_insert
@@ -311,7 +313,6 @@ from phonemic.gui.keyboard import (
     preview_text,
     discard_preview,
     set_input_mode_override,
-    VALID_INPUT_MODES,
 )
 from phonemic.gui.text_input import SendTextError
 
@@ -327,9 +328,9 @@ def test_get_input_mode_override(restore_mode):
     assert get_input_mode() == "type"
     set_input_mode_override(None)
     # 取消覆盖后回落到配置/默认值，取值必须合法
-    assert get_input_mode() in VALID_INPUT_MODES
+    assert get_input_mode() in keyboard.VALID_INPUT_MODES
 
-    assert VALID_INPUT_MODES == ("paste", "type", "direct")
+    assert keyboard.VALID_INPUT_MODES == ("paste", "type", "direct")
 
 
 def test_auto_mode_no_longer_accepted(restore_mode):

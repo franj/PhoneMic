@@ -64,7 +64,7 @@ def _is_virtual_interface(desc: str) -> bool:
     pattern = (
         r"(VMware|VirtualBox|Hyper-V|vEthernet|Virtual|VBox|VMnet|"
         r"Npcap|TAP-Windows|Wintun|WireGuard|OpenVPN|Tailscale|ZeroTier|Radmin|"
-        r"Loopback|Bluetooth|蓝牙|虚拟|"
+        r"Loopback|Bluetooth|蓝牙|虚拟|^(?:docker|virbr|br-|veth|tun[0-9]|tap[0-9]|wg[0-9])|"
         r"本地连接\s*\*|Local Area Connection\s*\*)"
     )
     return bool(re.search(pattern, desc, re.IGNORECASE))
@@ -79,10 +79,10 @@ def _guess_interface_type(name: str, desc: str = "") -> str:
     英文名带连字符（「Wi-Fi」），不能只匹配 "wifi"。
     """
     combined = f"{name} {desc}".lower()
-    if re.search(r"(wi-?fi|wireless|wlan|无线)", combined):
+    if re.search(r"(^wl[a-z0-9]|wi-?fi|wireless|wlan|无线)", combined):
         return "wifi"
     if re.search(
-        r"(ethernet|gigabit|pcie|realtek|intel.*ether|以太网|"
+        r"(^en[opsx][0-9a-f]|^eth[0-9]|ethernet|gigabit|pcie|realtek|intel.*ether|以太网|"
         r"本地连接(?!\s*\*)|Local Area Connection(?!\s*\*))",
         combined,
     ):

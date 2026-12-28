@@ -146,7 +146,7 @@ class SettingsManager(QObject):
             "last_network_mac": None,             # 上次使用的网卡MAC
             "auto_start_silent": False,           # 开机自启时是否静默（不显示主窗口）
             "auth_method": "tofu",                # 认证方式: "tofu"(手动审批), "url_fragment"(扫码认证)
-            "text_input_mode": "paste",           # 上屏方式: "paste"(剪贴板+Ctrl+V), "type"(模拟键盘逐字符输入), "direct"(模拟键盘+识别过程中直接输入)
+            "text_input_mode": "paste",           # Windows: paste/type/direct, Linux: paste/terminal/copy
             "tunnel_max_attempts": TUNNEL_MAX_ATTEMPTS_DEFAULT,  # Cloudflare 启动最多尝试次数（含首次），用尽才弹失败框
         }
         print(f"default lan is {default['language']}")
@@ -185,7 +185,7 @@ class SettingsManager(QObject):
                     if loaded["auth_method"] not in ("tofu", "url_fragment"):
                         loaded["auth_method"] = default["auth_method"]
                 # 校验 text_input_mode
-                if loaded.get("text_input_mode") not in ("paste", "type", "direct"):
+                if loaded.get("text_input_mode") not in ("paste", "type", "direct", "terminal", "copy"):
                     loaded["text_input_mode"] = default["text_input_mode"]
                 # 最多尝试次数：越界夹到范围内而不是重置（保留用户「想多试几次」
                 # 的意图）；非整数（含 bool）回落默认。规则见 attempts.clamp_max_attempts

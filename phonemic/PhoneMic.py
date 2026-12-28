@@ -1,6 +1,7 @@
 import argparse
 import logging
 import multiprocessing
+import os
 import sys
 import ctypes
 import threading
@@ -45,6 +46,11 @@ from phonemic.utils.settings_manager import SettingsManager
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+if sys.platform == "linux":
+    from phonemic.gui.linux_input import desktop
+else:
+    desktop = None
+
 
 class QueueSignals(QObject):
     event_signal = Signal(str, object)
@@ -74,12 +80,13 @@ def wait_for_server(host: str, port: int, secret_path: str = "", timeout: float 
     """
     prefix = f"/{secret_path}" if secret_path else ""
     url = f"http://{host}:{port}{prefix}/"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     start = time.time()
     while time.time() - start < timeout:
         try:
-            resp = urllib.request.urlopen(url, timeout=0.1)
-            if resp.status == 200:
-                return True
+            with opener.open(url, timeout=0.1) as resp:
+                if resp.status == 200:
+                    return True
         except (urllib.error.URLError, OSError):
             pass
         time.sleep(0.05)
@@ -109,15 +116,22 @@ def main():
 
     app = QApplication.instance()
     if app is None:
+        # Wayland restricts background clipboard ownership. Prefer XWayland
+        # for Qt windows, while routing input through the permission portal.
+        if desktop and os.getenv("DISPLAY"):
+            os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
         app = QApplication(sys.argv)
 
     app_id = "PhoneMic"
     app.setApplicationName(app_id)
     app.setApplicationDisplayName(app_id)
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
-    except Exception:
-        pass
+    if desktop:
+        app.setDesktopFileName("phonemic")
+    elif sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+        except Exception:
+            pass
     app.setWindowIcon(QIcon(get_res_path("favicon.ico")))
 
     # 配置管理器
@@ -213,7 +227,7 @@ def main():
         set_stats_hook(mouse_debug_win.widget.push)
         dashboard.set_mouse_debug_window(mouse_debug_win)
 
-    if args.silent:
+    if args.silent and tray.tray_icon is not None:
         dashboard.hide()
     else:
         dashboard.show()
@@ -359,6 +373,9 @@ def main():
             algo = payload if isinstance(payload, str) else None
             dashboard.update_connection_status(True, algo)
             tray.update_connection_status(True)
+            if desktop:
+                dashboard.set_keyboard_available(False)
+                desktop.connect(dashboard.set_keyboard_available)
         elif event_type == "approval_snapshot":
             # TOFU 审批队列的全量快照：payload = {"items": [{"id","pin","ip","remaining"}, ...],
             # "pending": N}，排队最久的在前。界面只显示 items[0]；空列表即收起面板——
@@ -371,6 +388,8 @@ def main():
             direct_input.reset()
             dashboard.update_connection_status(False)
             tray.update_connection_status(False)
+            if desktop:
+                desktop.disconnect()
         elif event_type == "tunnel_url":
             # 用户已在切换途中点回局域网时，旧 CF 尝试的 URL 可能还排在事件队列里：
             # 此时界面已是 LAN，丢弃即可，不能拿它清掉忙碌态或显示 CF 地址。
@@ -422,6 +441,8 @@ def main():
     # 8. 退出清理
     def on_quit():
         logger.info("Shutting down...")
+        if desktop:
+            desktop.disconnect()
         tunnel_mgr.stop()
         stop_server()
 

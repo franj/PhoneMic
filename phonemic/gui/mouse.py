@@ -15,7 +15,12 @@
 import logging
 from typing import Any, Dict, Tuple
 
-import pyautogui
+import sys
+
+if sys.platform == "linux":
+    from phonemic.gui.linux_input import desktop as pyautogui
+else:
+    import pyautogui
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +28,8 @@ logger = logging.getLogger(__name__)
 # 不关的话，光标一旦移到左上角，后续每次 pyautogui 调用都会在 failSafeCheck
 # 里抛异常，鼠标彻底卡死，只能手动挪开物理鼠标才能恢复——遥控场景下用户
 # 未必在电脑前。要停止遥控，走手机端断开连接。
-pyautogui.FAILSAFE = False
+if sys.platform != "linux":
+    pyautogui.FAILSAFE = False
 
 # a 取值白名单，与 wire-protocol.md §7 一一对应
 VALID_ACTIONS = {'move', 'click', 'double', 'down', 'up', 'wheel'}

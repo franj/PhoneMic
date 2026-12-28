@@ -48,10 +48,13 @@ def window(qtbot, tmp_path, monkeypatch):
     """真实文档 + 隔离配置（不读写用户目录里的设置）。"""
     import phonemic.utils.settings_manager as sm_mod
     from phonemic.utils.settings_manager import SettingsManager
+    from phonemic.utils.i18n import I18n
 
     monkeypatch.setattr(sm_mod, "get_config_dir", lambda: tmp_path)
+    monkeypatch.setattr(I18n, "_instance", None)
     SettingsManager._instance = None
     try:
+        SettingsManager.instance().set("language", "zh_CN")
         win = HelpWindow()
         qtbot.addWidget(win)
         yield win

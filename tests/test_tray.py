@@ -6,6 +6,7 @@ False），_create_tray 会提前返回、不建真图标。因此这里直接�
 构建菜单，验证菜单结构与「上屏方式」勾选逻辑。
 """
 
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -18,6 +19,8 @@ from phonemic.gui.settings_dialog import SettingsDialog
 from phonemic.gui.tray import SystemTray
 from phonemic.tunnel.mode import TunnelMode
 from phonemic.utils.settings_manager import SettingsManager
+
+SECOND, THIRD = ("terminal", "copy") if sys.platform == "linux" else ("type", "direct")
 
 
 @pytest.fixture
@@ -79,9 +82,9 @@ class TestTrayMenuStructure:
             i18n.tr("dashboard.menu_command"),
             i18n.tr("dashboard.menu_dictionary"),
             None,
-            i18n.tr("dashboard.input_clipboard"),
-            i18n.tr("dashboard.input_type"),
-            i18n.tr("dashboard.input_direct"),
+            *[i18n.tr(f"dashboard.input_{key}") for key in
+              (("paste", "terminal", "copy") if sys.platform == "linux"
+               else ("clipboard", "type", "direct"))],
             None,
             i18n.tr("tray.menu_about"),
             i18n.tr("tray.menu_quit"),
@@ -91,54 +94,54 @@ class TestTrayMenuStructure:
 class TestTrayInputModeMenu:
     def test_default_is_paste(self, tray):
         tray._create_tray_menu()
-        assert tray._act_input_paste.isChecked() is True
-        assert tray._act_input_type.isChecked() is False
-        assert tray._act_input_direct.isChecked() is False
+        assert tray.input_actions["paste"].isChecked() is True
+        assert tray.input_actions[SECOND].isChecked() is False
+        assert tray.input_actions[THIRD].isChecked() is False
 
     def test_set_type_persists_and_checks(self, tray):
         tray._create_tray_menu()
-        tray._set_input_mode("type")
-        assert tray.sm.get("text_input_mode") == "type"
-        assert tray._act_input_type.isChecked() is True
-        assert tray._act_input_paste.isChecked() is False
+        tray._set_input_mode(SECOND)
+        assert tray.sm.get("text_input_mode") == SECOND
+        assert tray.input_actions[SECOND].isChecked() is True
+        assert tray.input_actions["paste"].isChecked() is False
 
     def test_switch_back_to_paste(self, tray):
         tray._create_tray_menu()
-        tray._set_input_mode("type")
+        tray._set_input_mode(SECOND)
         tray._set_input_mode("paste")
         assert tray.sm.get("text_input_mode") == "paste"
-        assert tray._act_input_paste.isChecked() is True
-        assert tray._act_input_type.isChecked() is False
+        assert tray.input_actions["paste"].isChecked() is True
+        assert tray.input_actions[SECOND].isChecked() is False
 
     def test_triggering_action_switches(self, tray):
         """直接触发菜单项（等价于用户点击）也能切到模拟键盘。"""
         tray._create_tray_menu()
-        tray._act_input_type.trigger()
-        assert tray.sm.get("text_input_mode") == "type"
-        assert tray._act_input_type.isChecked() is True
+        tray.input_actions[SECOND].trigger()
+        assert tray.sm.get("text_input_mode") == SECOND
+        assert tray.input_actions[SECOND].isChecked() is True
 
     def test_external_change_syncs_checks(self, tray):
         """主界面菜单 / 偏好设置改动配置后，托盘勾选应同步。"""
         tray._create_tray_menu()
-        tray.sm.set("text_input_mode", "type")
-        assert tray._act_input_type.isChecked() is True
-        assert tray._act_input_paste.isChecked() is False
+        tray.sm.set("text_input_mode", SECOND)
+        assert tray.input_actions[SECOND].isChecked() is True
+        assert tray.input_actions["paste"].isChecked() is False
 
     def test_uses_exclusive_group_like_dashboard(self, tray):
         """与主界面「上屏方式」菜单外观统一：用互斥组（Qt 画成单选圆点）。"""
         tray._create_tray_menu()
-        group = tray._act_input_paste.actionGroup()
+        group = tray.input_actions["paste"].actionGroup()
         assert group is not None
         assert group.isExclusive() is True
-        assert tray._act_input_type.actionGroup() is group
+        assert tray.input_actions[SECOND].actionGroup() is group
         assert len(group.actions()) == 3
 
     def test_reclicking_selected_item_keeps_checked(self, tray):
         """互斥组：重复点击已选中项不会被取消勾选。"""
         tray._create_tray_menu()
-        tray._act_input_type.trigger()
-        assert tray._act_input_type.isChecked() is True
-        assert tray._act_input_paste.isChecked() is False
+        tray.input_actions[SECOND].trigger()
+        assert tray.input_actions[SECOND].isChecked() is True
+        assert tray.input_actions["paste"].isChecked() is False
 
     def test_sync_without_menu_is_safe(self, tray):
         """托盘不可用、菜单未构建时同步不应抛异常。"""
@@ -148,23 +151,23 @@ class TestTrayInputModeMenu:
 class TestTrayDirectInputMenu:
     def test_set_direct_persists_and_checks(self, tray):
         tray._create_tray_menu()
-        tray._set_input_mode("direct")
-        assert tray.sm.get("text_input_mode") == "direct"
-        assert tray._act_input_direct.isChecked() is True
-        assert tray._act_input_paste.isChecked() is False
-        assert tray._act_input_type.isChecked() is False
+        tray._set_input_mode(THIRD)
+        assert tray.sm.get("text_input_mode") == THIRD
+        assert tray.input_actions[THIRD].isChecked() is True
+        assert tray.input_actions["paste"].isChecked() is False
+        assert tray.input_actions[SECOND].isChecked() is False
 
     def test_triggering_action_switches(self, tray):
         tray._create_tray_menu()
-        tray._act_input_direct.trigger()
-        assert tray.sm.get("text_input_mode") == "direct"
-        assert tray._act_input_direct.isChecked() is True
+        tray.input_actions[THIRD].trigger()
+        assert tray.sm.get("text_input_mode") == THIRD
+        assert tray.input_actions[THIRD].isChecked() is True
 
     def test_external_change_syncs_checks(self, tray):
         tray._create_tray_menu()
-        tray.sm.set("text_input_mode", "direct")
-        assert tray._act_input_direct.isChecked() is True
-        assert tray._act_input_paste.isChecked() is False
+        tray.sm.set("text_input_mode", THIRD)
+        assert tray.input_actions[THIRD].isChecked() is True
+        assert tray.input_actions["paste"].isChecked() is False
 
 
 class TestTrayDialogEntries:
