@@ -33,7 +33,7 @@
 
 1. 从 [GitHub Releases](https://github.com/franj/PhoneMic/releases) 或 [Gitee Releases](https://gitee.com/franj/PhoneMic/releases) 下载安装包。标准版（`PhoneMic_Setup_...exe`）；内嵌版（`PhoneMic_Setup_bundled_...exe`）自带 cloudflared。
 2. 启动 PhoneMic，多个 IP 时选手机所在网络的那个。
-3. 手机扫码，页面显示「已连接」即可说话。
+3. 手机扫码（首次人工认证需在电脑上点「允许」）；顶部状态条消失、输入框可输入即可说话。
 4. 输入框为空时点右下角加号可展开控制面板，其余功能在手机上自行探索。
 
 ## Windows 从源码运行
@@ -123,7 +123,7 @@ No microphone on your PC, or a poor built-in one? Let your phone do the talking.
 
 1. Download an installer from [GitHub Releases](https://github.com/franj/PhoneMic/releases) or [Gitee Releases](https://gitee.com/franj/PhoneMic/releases): standard (`PhoneMic_Setup_...exe`) or bundled (`PhoneMic_Setup_bundled_...exe`, ships cloudflared).
 2. Launch PhoneMic; if several IPs appear, pick the one on your phone's network.
-3. Scan the QR code. Once the phone shows "已连接" (connected), start talking.
+3. Scan the QR code (first manual-approval connection: click "Allow" on the PC); once the top status bar disappears and you can type in the input box, start talking.
 4. With an empty input box, tap **+** at the bottom right to open the control panel; the rest is discoverable on the phone page.
 
 ### Running from source on Windows

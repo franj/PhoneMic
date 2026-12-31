@@ -33,7 +33,7 @@ Beyond dictation, the phone page also has a control panel you can use as a track
 
 1. **Scan the QR code:** use the phone's camera, or the scanner in WeChat or Alipay.
 2. **The browser opens:** the phone opens the input page automatically.
-3. **Connected:** the phone page says "Connected", and so do the main window and the tray icon.
+3. **Connected:** the top status bar on the phone page disappears and the input box accepts typing, and the main window and tray icon show "Connected".
 
 > If scanning is awkward, you can also type the address shown in the main window into the phone browser. When authentication is set to **manual approval** (the LAN default), scanning and typing the address behave the same: the first connection still needs an "Allow" click on the PC. See [2.7 Encryption and authentication](#27-encryption-and-authentication).
 
@@ -169,7 +169,7 @@ The connection address carries a random path, which is a lock on the door: a sca
 
 Open the PhoneMic page in the phone browser and you get a plain, chat-like screen:
 
-- **Top:** connection status, such as "Connected" or "Reconnecting…".
+- **Top:** a status bar appears while connecting, on failure, or while reconnecting (e.g. "Connecting to server...", "Disconnected, reconnecting..."); it hides itself once connected.
 - **Middle:** the text you have sent to the PC, one bubble per message (the last 50 are kept).
 - **Bottom:** an input box, with "Clear" on the left and "Send / Auto" on the right.
 
