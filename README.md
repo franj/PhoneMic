@@ -74,7 +74,7 @@ sudo apt install build-essential libxcb-cursor0 libxkbcommon-x11-0 xwayland
 
 在应用菜单搜索 **PhoneMic**，或执行 `.venv/bin/app`。选择手机所在局域网，扫码并核对配对码。
 
-- **Wayland** 下连接后需授予键盘和鼠标权限，再将光标放到目标输入框；拒绝或撤销权限时请手动粘贴，重连可重新申请。
+- **Wayland** 下首次连接时请求键盘和鼠标权限，授权后整个程序运行期间只需一次（断线重连不再弹窗），再把光标放到目标输入框；退出程序、拒绝或撤销权限时，下次连接会重新申请，也可先手动粘贴。
 - **X11** 下使用 XTest，无需额外服务；无系统托盘时关闭主窗口即退出。
 - **上屏方式** 选普通粘贴（Ctrl+V）、终端粘贴（Ctrl+Shift+V）或仅复制。逐字模拟输入和实时改写仅 Windows 支持。
 - 登录自启动默认关闭。卸载时先关闭自启动并退出，再删除 `~/.local/share/applications/phonemic.desktop`（设了 `XDG_DATA_HOME` 用安装脚本输出的路径）。配置默认在 `~/.local/share/PhoneMic/config/`。
@@ -164,7 +164,7 @@ sudo apt install build-essential libxcb-cursor0 libxkbcommon-x11-0 xwayland
 
 Open **PhoneMic** from the applications menu or run `.venv/bin/app`. Pick the phone's LAN, scan the QR code and confirm the pairing code.
 
-- **Wayland**: after pairing, grant keyboard and pointer permission, then focus the target. If denied or revoked, paste manually; reconnect to ask again.
+- **Wayland**: keyboard and pointer permission is requested on the first connection and kept for the rest of the app run, so reconnects do not prompt again; focus the target after granting. Quitting the app, denying or revoking drops it, and the next connection asks again (manual paste stays available).
 - **X11**: uses XTest with no extra service. Without a tray, closing the main window exits the app.
 - **Text Insertion**: choose Paste (Ctrl+V), Terminal (Ctrl+Shift+V) or Copy only. Simulated typing and live editing are Windows-only.
 - Login autostart is opt-in. To uninstall, disable autostart, quit, then remove `~/.local/share/applications/phonemic.desktop` (use the path printed by the installer if `XDG_DATA_HOME` is set). Config lives in `~/.local/share/PhoneMic/config/`.

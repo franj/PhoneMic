@@ -42,22 +42,22 @@ def desktop(qtbot, monkeypatch):
     device = LinuxInput()
     device.portal = Portal(Mock())
     device.portal.bus = Mock(unique_name=":1.123")
-    device.portal.session = "/test/session"
+    device.portal.state.session = "/test/session"
     monkeypatch.setattr(keyboard, "pyautogui", device)
     monkeypatch.setattr(linux_input, "QGuiApplication", Mock())
     yield device
-    device.disconnect()
+    device.shutdown()
 
 
 def _respond(portal, code=0, **data):
-    emitter = DBusAddress(portal.pending[1], interface="org.freedesktop.portal.Request")
+    emitter = DBusAddress(portal.pending_path, interface="org.freedesktop.portal.Request")
     portal._handle(new_signal(emitter, "Response", "ua{sv}", (code, data)))
 
 
 def test_portal_requires_consent_and_stops_after_revocation(desktop):
     portal = desktop.portal
     bus = portal.bus
-    portal._request("CreateSession", "", ())
+    portal._send(portal.state.begin())
     _respond(portal, session_handle=("s", "/test/session"))
     _respond(portal)
     desktop.hotkey("enter")
@@ -72,7 +72,7 @@ def test_portal_requires_consent_and_stops_after_revocation(desktop):
     assert msg.body == ("/test/session", {}, 0, 1)
     for call in bus.send.call_args_list:
         call.args[0].serialise(serial=1)
-    emitter = DBusAddress(portal.session, interface="org.freedesktop.portal.Session")
+    emitter = DBusAddress(portal.state.session, interface="org.freedesktop.portal.Session")
     portal._handle(new_signal(emitter, "Closed", "a{sv}", ({},)))
     desktop.hotkey("enter")
     assert bus.send.call_count == 4
@@ -86,7 +86,7 @@ def test_portal_requires_consent_and_stops_after_revocation(desktop):
     ("copy", []),
 ])
 def test_linux_modes(desktop, mode, keys, qtbot, monkeypatch):
-    desktop.portal.devices = KEYBOARD
+    desktop.portal.state.devices = KEYBOARD
     bus = desktop.portal.bus
     monkeypatch.setattr(keyboard, "_input_mode_override", None)
     linux_input.QGuiApplication.clipboard().text.return_value = "中文🙂"
@@ -101,7 +101,7 @@ def test_linux_modes(desktop, mode, keys, qtbot, monkeypatch):
 
 def test_denied_portal_still_copies_and_never_replays(desktop):
     portal = desktop.portal
-    portal._request("CreateSession", "", ())
+    portal._send(portal.state.begin())
     _respond(portal, code=1)
     desktop.insert("保留文字", "paste")
     linux_input.QGuiApplication.clipboard().setText.assert_called_once_with("保留文字")
@@ -111,7 +111,7 @@ def test_denied_portal_still_copies_and_never_replays(desktop):
 
 
 def test_disconnect_cancels_pending_paste_and_keys(desktop, qtbot):
-    desktop.portal.devices = KEYBOARD
+    desktop.portal.state.devices = KEYBOARD
     bus = desktop.portal.bus
     desktop.insert("text", "paste")
     desktop.hotkey("enter")
@@ -121,8 +121,44 @@ def test_disconnect_cancels_pending_paste_and_keys(desktop, qtbot):
 
 
 def test_user_copy_before_paste_cancels_shortcut(desktop, qtbot):
-    desktop.portal.devices = KEYBOARD
+    desktop.portal.state.devices = KEYBOARD
     desktop.insert("phone", "paste")
     linux_input.QGuiApplication.clipboard().ownsClipboard.return_value = False
     qtbot.waitUntil(lambda: not desktop.timer.isActive())
     desktop.portal.bus.send.assert_not_called()
+
+
+def test_granted_portal_is_reused_across_reconnect(desktop, monkeypatch):
+    """手机断线保留已授权会话，重连直接复用——不再重新弹 KDE 授权框。"""
+    monkeypatch.setattr(linux_input, "is_wayland", lambda: True)
+    portal = desktop.portal
+    bus = portal.bus
+    portal._send(portal.state.begin())
+    _respond(portal, session_handle=("s", "/test/session"))
+    _respond(portal)
+    _respond(portal, devices=("u", KEYBOARD | POINTER))
+    assert portal.granted
+    portal.changed.reset_mock()
+
+    desktop.disconnect()
+    bus.close.assert_not_called()
+    assert desktop.portal is portal
+    portal.changed.assert_called_with(False)
+
+    sends = bus.send.call_count
+    changed = Mock()
+    desktop.connect(changed)
+    assert desktop.portal is portal
+    assert bus.send.call_count == sends
+    changed.assert_called_once_with(True)
+
+
+def test_pending_portal_is_closed_on_disconnect(desktop, monkeypatch):
+    """授权框还挂着时断线：关闭连接以取消弹窗，下次连接重新申请。"""
+    monkeypatch.setattr(linux_input, "is_wayland", lambda: True)
+    portal = desktop.portal
+    bus = portal.bus
+    portal._send(portal.state.begin())
+    desktop.disconnect()
+    bus.close.assert_called_once()
+    assert desktop.portal is None

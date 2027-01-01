@@ -442,7 +442,8 @@ def main():
     def on_quit():
         logger.info("Shutting down...")
         if desktop:
-            desktop.disconnect()
+            # 退出要连常驻的 portal 授权会话一起释放（disconnect 会保留它）
+            desktop.shutdown()
         tunnel_mgr.stop()
         stop_server()
 

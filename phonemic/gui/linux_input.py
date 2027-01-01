@@ -48,6 +48,9 @@ class LinuxInput:
         if is_wayland():
             if self.portal is None:
                 self.portal = Portal(changed)
+            else:
+                # 复用常驻的 Portal（已授权或授权框还挂着），只换本轮状态回调
+                self.portal.changed = changed
             self.portal.start()
         else:
             try:
@@ -63,19 +66,47 @@ class LinuxInput:
                 changed(False)
 
     def disconnect(self):
+        """手机连接断开：停用本轮输入，但不释放已授予的 portal 授权。
+
+        授权会话绑定在 portal 的私有 D-Bus 连接上；断线就关闭连接会让 KDE
+        在下次连接时重新弹「远程控制」授权框。已授权的会话留到下次连接复用，
+        只有尚未授权（弹窗挂着 / 已拒绝）的请求才在这里关闭，顺便取消弹窗。
+        """
+        self._stop(keep_granted=True)
+
+    def shutdown(self):
+        """程序退出：连已授予的 portal 会话一起释放。"""
+        self._stop(keep_granted=False)
+
+    def _stop(self, keep_granted):
         self.queue.clear()
         if self.timer:
             self.timer.stop()
+        self._release_buttons()
         if self.portal:
-            self.portal.close()
-            self.portal = None
+            if keep_granted and self.portal.granted:
+                # 会话留着，但当前没有手机连着：界面回到「仅手动粘贴」
+                self.portal.changed(False)
+            else:
+                self.portal.close()
+                self.portal = None
         if self.display:
             try:
-                for button in list(self.pressed):
-                    self.button(button, False)
-            finally:
                 self.display.close()
+            finally:
                 self.display = None
+
+    def _release_buttons(self):
+        """断开前把仍按着的鼠标键补发抬起。
+
+        授权会话常驻后，断线时 portal 不会再替我们复位按下的键；漏发抬起
+        会让目标程序停在「按住拖动」状态。
+        """
+        for button in list(self.pressed):
+            try:
+                self.button(button, False)
+            except Exception:
+                logger.exception("Failed to release mouse button")
         self.pressed.clear()
 
     def _key(self, sym, down):
@@ -153,14 +184,18 @@ class LinuxInput:
     def button(self, button, down):
         xcode, evdev = _BUTTONS[button]
         if self.portal:
-            self.portal.notify("PointerButton", "iu", evdev, int(down))
+            if self.portal.notify("PointerButton", "iu", evdev, int(down)):
+                self._track_button(button, down)
         elif self.display:
             xtest.fake_input(self.display, X.ButtonPress if down else X.ButtonRelease, xcode)
             self.display.flush()
-            if down:
-                self.pressed.add(button)
-            else:
-                self.pressed.discard(button)
+            self._track_button(button, down)
+
+    def _track_button(self, button, down):
+        if down:
+            self.pressed.add(button)
+        else:
+            self.pressed.discard(button)
 
     def mouseDown(self, button, _pause=False):
         self.button(button, True)
